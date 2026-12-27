@@ -1,0 +1,239 @@
+// Package packer selects and compresses expanded AST symbols into a three-tier
+// token-budgeted ContextBundle (Tier 1 full implementation, Tier 2 signature +
+// comments, Tier 3 file-level AST skeletons).
+package packer
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"softwares.drimotta.dev/ctx-builder/internal/domain"
+	"softwares.drimotta.dev/ctx-builder/internal/graph"
+	"softwares.drimotta.dev/ctx-builder/internal/parser"
+	"softwares.drimotta.dev/ctx-builder/internal/store"
+)
+
+// Request configures one token-budgeted context packing run.
+type Request struct {
+	RepoRoot  string
+	GitBranch string
+	GitCommit string
+	Query     string
+	Expanded  graph.ExpandedGraph
+	Budget    int
+}
+
+// DroppedItem explains why a candidate symbol was omitted during packing.
+type DroppedItem struct {
+	QualifiedName string
+	FilePath      string
+	Score         float64
+	Reason        string
+}
+
+// Result pairs the packed ContextBundle with diagnostic drop records for `explain`.
+type Result struct {
+	Bundle  domain.ContextBundle
+	Dropped []DroppedItem
+}
+
+const (
+	// largeContainerTokenThreshold prevents huge module/class wrappers from
+	// consuming the entire Tier 1 budget when individual methods + file skeletons
+	// convey the relevant implementation far more densely.
+	largeContainerTokenThreshold = 350
+)
+
+// Pack greedily packs ranked graph nodes into a ContextBundle strictly respecting
+// req.Budget tokens across Tier 1 (full source), Tier 2 (signature + docs), and
+// Tier 3 (body-stripped file AST skeletons).
+func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
+	budget := req.Budget
+	if budget <= 0 {
+		budget = 12000
+	}
+
+	// Reserve compact header overhead scaled safely for very small test budgets.
+	headerTokens := 120
+	if headerTokens > budget/4 {
+		headerTokens = budget / 4
+	}
+	used := headerTokens
+
+	tier1Cap := used + int(float64(budget-used)*0.65)
+	tier2Cap := used + int(float64(budget-used)*0.85)
+
+	fileCache := make(map[string][]byte)
+	loadFile := func(relPath string) []byte {
+		if b, ok := fileCache[relPath]; ok {
+			return b
+		}
+		data, err := os.ReadFile(filepath.Join(req.RepoRoot, filepath.FromSlash(relPath)))
+		if err != nil {
+			fileCache[relPath] = nil
+			return nil
+		}
+		fileCache[relPath] = data
+		return data
+	}
+
+	bundle := domain.ContextBundle{
+		RepoRoot:    req.RepoRoot,
+		GitBranch:   req.GitBranch,
+		GitCommit:   req.GitCommit,
+		Query:       req.Query,
+		TokenBudget: budget,
+	}
+
+	var dropped []DroppedItem
+	includedIDs := make(map[domain.ID]bool)
+	touchedFilesOrder := make([]string, 0)
+	touchedFilesSeen := make(map[string]bool)
+
+	recordTouched := func(filePath string) {
+		if !touchedFilesSeen[filePath] {
+			touchedFilesSeen[filePath] = true
+			touchedFilesOrder = append(touchedFilesOrder, filePath)
+		}
+	}
+
+	for _, node := range req.Expanded.Nodes {
+		sym := node.Record.Symbol
+		filePath := node.Record.FilePath
+		if includedIDs[sym.ID] {
+			continue
+		}
+
+		fullSnippet := renderFullSnippet(loadFile(filePath), sym)
+		fullCost := parser.EstimateTokens(fullSnippet) + 12
+
+		sigSnippet := renderSignatureSnippet(sym)
+		sigCost := parser.EstimateTokens(sigSnippet) + 10
+
+		isLargeContainer := (sym.Kind == domain.SymbolClass || sym.Kind == domain.SymbolModule) &&
+			fullCost > largeContainerTokenThreshold
+
+		// Prefer Tier 1 for top seeds and high-value non-container symbols within Tier 1 cap.
+		if !isLargeContainer && used+fullCost <= tier1Cap && used+fullCost <= budget {
+			bundle.Symbols = append(bundle.Symbols, domain.BundleSymbol{
+				Symbol:   sym,
+				FilePath: filePath,
+				Score:    node.Score,
+				Tier:     domain.TierFull,
+				Source:   fullSnippet,
+				Reason:   node.Reason,
+			})
+			used += fullCost
+			includedIDs[sym.ID] = true
+			recordTouched(filePath)
+			continue
+		}
+
+		// Demote gracefully to Tier 2 (signature + doc/rationale comments).
+		if used+sigCost <= tier2Cap && used+sigCost <= budget {
+			bundle.Symbols = append(bundle.Symbols, domain.BundleSymbol{
+				Symbol:   sym,
+				FilePath: filePath,
+				Score:    node.Score,
+				Tier:     domain.TierSignature,
+				Source:   sigSnippet,
+				Reason:   node.Reason,
+			})
+			used += sigCost
+			includedIDs[sym.ID] = true
+			recordTouched(filePath)
+			continue
+		}
+
+		// If nothing has been packed yet and the symbol fits inside total budget as Tier 2,
+		// include it so tight budgets still produce useful output.
+		if len(bundle.Symbols) == 0 && used+sigCost <= budget {
+			bundle.Symbols = append(bundle.Symbols, domain.BundleSymbol{
+				Symbol:   sym,
+				FilePath: filePath,
+				Score:    node.Score,
+				Tier:     domain.TierSignature,
+				Source:   sigSnippet,
+				Reason:   node.Reason,
+			})
+			used += sigCost
+			includedIDs[sym.ID] = true
+			recordTouched(filePath)
+			continue
+		}
+
+		dropped = append(dropped, DroppedItem{
+			QualifiedName: sym.QualifiedName,
+			FilePath:      filePath,
+			Score:         node.Score,
+			Reason:        "token budget exceeded",
+		})
+	}
+
+	// Tier 3: Pack condensed AST skeletons for files touched by Tier 1/2 symbols.
+	for _, fp := range touchedFilesOrder {
+		skel, ok, err := st.GetFileSkeleton(ctx, fp)
+		if err != nil {
+			return Result{}, fmt.Errorf("load skeleton for %q: %w", fp, err)
+		}
+		if !ok || strings.TrimSpace(skel.Content) == "" {
+			continue
+		}
+		cost := parser.EstimateTokens(skel.Content) + 10
+		if used+cost > budget {
+			continue
+		}
+		bundle.Skeletons = append(bundle.Skeletons, skel)
+		used += cost
+	}
+
+	// Retain only edges connecting symbols actually included in the bundle.
+	for _, e := range req.Expanded.Edges {
+		if includedIDs[e.FromSymbolID] && includedIDs[e.ToSymbolID] {
+			bundle.Edges = append(bundle.Edges, e)
+		}
+	}
+
+	bundle.TokenCount = used
+	return Result{
+		Bundle:  bundle,
+		Dropped: dropped,
+	}, nil
+}
+
+func renderFullSnippet(fileBytes []byte, sym domain.Symbol) string {
+	var body string
+	if len(fileBytes) > 0 && sym.StartByte >= 0 && sym.EndByte > sym.StartByte && sym.EndByte <= len(fileBytes) {
+		body = strings.TrimSpace(string(fileBytes[sym.StartByte:sym.EndByte]))
+	} else {
+		body = sym.Signature
+	}
+
+	var b strings.Builder
+	if doc := strings.TrimSpace(sym.DocComment); doc != "" {
+		b.WriteString("// Doc: ")
+		b.WriteString(strings.ReplaceAll(doc, "\n", "\n// "))
+		b.WriteByte('\n')
+	}
+	b.WriteString(body)
+	return b.String()
+}
+
+func renderSignatureSnippet(sym domain.Symbol) string {
+	var b strings.Builder
+	if doc := strings.TrimSpace(sym.DocComment); doc != "" {
+		b.WriteString("# Doc: ")
+		b.WriteString(strings.ReplaceAll(doc, "\n", "\n# "))
+		b.WriteByte('\n')
+	}
+	if rat := strings.TrimSpace(sym.RationaleComment); rat != "" {
+		b.WriteString("# Rationale: ")
+		b.WriteString(strings.ReplaceAll(rat, "\n", "\n# "))
+		b.WriteByte('\n')
+	}
+	b.WriteString(sym.Signature)
+	return b.String()
+}
