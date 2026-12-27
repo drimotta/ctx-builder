@@ -138,3 +138,90 @@ func TestTypeScriptPackExtractsFunctionsInsideIIFE(t *testing.T) {
 		t.Errorf("expected JSDoc on IIFE function addLink, got %q", byName["addLink"].Symbol.DocComment)
 	}
 }
+
+func TestTypeScriptPackExtractsGlobalIIFEExportsAndStripsCallbackSkeletons(t *testing.T) {
+	src := `/** Song details page controller. */
+(function (global, document) {
+  "use strict";
+
+  function saveDetails() {
+    return fetch("/api/songs/1");
+  }
+
+  function addLink(link) {
+    return link;
+  }
+
+  document.getElementById("btn").addEventListener("click", function () {
+    const internalCallbackLine = "should-be-stripped-from-skeleton";
+    saveDetails(internalCallbackLine);
+  });
+
+  global.RepertorioDetails = {
+    /** Saves pending edits before leaving the page. */
+    savePending: function () {
+      // Saving an unloaded form would overwrite the song with blanks.
+      return saveDetails();
+    }
+  };
+
+  global.RepertorioLinks = { add: addLink };
+
+  window.RepertorioExtra.helper = () => {
+    return addLink("x");
+  };
+})(window, document);
+`
+	pack := typescript.New()
+	res, err := pack.Parse("cmd/repertorio/web/details.js", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+
+	byName := make(map[string]parser.ParsedSymbol, len(res.Symbols))
+	for _, s := range res.Symbols {
+		byName[s.Symbol.QualifiedName] = s
+	}
+
+	savePending, ok := byName["RepertorioDetails.savePending"]
+	if !ok {
+		t.Fatalf("expected RepertorioDetails.savePending symbol, got %v", keysOf(byName))
+	}
+	if savePending.Symbol.Kind != domain.SymbolMethod {
+		t.Errorf("RepertorioDetails.savePending kind = %q, want method", savePending.Symbol.Kind)
+	}
+	if !strings.Contains(savePending.Symbol.DocComment, "Saves pending edits") {
+		t.Errorf("expected JSDoc on savePending, got %q", savePending.Symbol.DocComment)
+	}
+	if !strings.Contains(savePending.Symbol.RationaleComment, "unloaded form") {
+		t.Errorf("expected rationale comment on savePending, got %q", savePending.Symbol.RationaleComment)
+	}
+
+	if _, ok := byName["RepertorioDetails"]; !ok {
+		t.Errorf("expected RepertorioDetails module symbol, got %v", keysOf(byName))
+	}
+	if _, ok := byName["RepertorioLinks"]; !ok {
+		t.Errorf("expected RepertorioLinks module symbol, got %v", keysOf(byName))
+	}
+	if _, ok := byName["RepertorioExtra.helper"]; !ok {
+		t.Errorf("expected RepertorioExtra.helper symbol, got %v", keysOf(byName))
+	}
+
+	var hasSaveCall bool
+	for _, e := range res.Edges {
+		fromQN := res.Symbols[e.FromSymbolIndex].Symbol.QualifiedName
+		if fromQN == "RepertorioDetails.savePending" && e.Kind == domain.EdgeCalls && e.ToName == "saveDetails" {
+			hasSaveCall = true
+		}
+	}
+	if !hasSaveCall {
+		t.Errorf("expected call edge RepertorioDetails.savePending -> saveDetails; edges=%+v", res.Edges)
+	}
+
+	if strings.Contains(res.Skeleton, "should-be-stripped-from-skeleton") {
+		t.Errorf("expected anonymous addEventListener callback body stripped from skeleton:\n%s", res.Skeleton)
+	}
+	if !strings.Contains(res.Skeleton, "function saveDetails()") || !strings.Contains(res.Skeleton, "addEventListener") {
+		t.Errorf("expected skeleton to retain outer signatures and wiring:\n%s", res.Skeleton)
+	}
+}

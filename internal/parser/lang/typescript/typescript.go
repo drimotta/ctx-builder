@@ -108,13 +108,17 @@ func walkDecls(
 			extractFunc(node, commentAnchor, src, className, parentIdx, domain.SymbolMethod, res, bodyRanges)
 		case "lexical_declaration", "variable_declaration":
 			extractArrowFunctions(node, commentAnchor, src, parentIdx, res, bodyRanges)
+			collectCallbackBodyRanges(node, bodyRanges)
 		case "expression_statement":
 			// Browser scripts frequently wrap module internals inside an IIFE:
 			// `(function (global, document) { ... })(window, document);`.
 			// Descending into the IIFE body makes those functions and comments visible.
 			if iifeBody := findIIFEBody(node); iifeBody != nil {
 				walkDecls(iifeBody, src, className, parentIdx, res, bodyRanges)
+				continue
 			}
+			extractGlobalExport(node, commentAnchor, src, parentIdx, res, bodyRanges)
+			collectCallbackBodyRanges(node, bodyRanges)
 		}
 	}
 }
@@ -331,6 +335,169 @@ func walkAll(node *ts.Node, visit func(*ts.Node)) {
 	for i := uint(0); i < node.ChildCount(); i++ {
 		walkAll(node.Child(i), visit)
 	}
+}
+
+// extractGlobalExport indexes classic browser IIFE and CommonJS namespace
+// exports such as `global.RepertorioDetails = { savePending: function () {} }`
+// and `window.App.helper = () => {}` so exported methods and callers link in
+// the AST graph instead of disappearing inside anonymous expression statements.
+func extractGlobalExport(
+	exprStmt, anchor *ts.Node,
+	src []byte,
+	parentIdx int,
+	res *parser.ParseResult,
+	bodyRanges *[][2]uint,
+) {
+	var assign *ts.Node
+	for i := uint(0); i < exprStmt.ChildCount(); i++ {
+		ch := exprStmt.Child(i)
+		if ch != nil && ch.Kind() == "assignment_expression" {
+			assign = ch
+			break
+		}
+	}
+	if assign == nil {
+		return
+	}
+	left := assign.ChildByFieldName("left")
+	right := assign.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return
+	}
+	leftText := strings.TrimSpace(left.Utf8Text(src))
+	ns, isGlobal := stripGlobalExportRoot(leftText)
+	if !isGlobal || ns == "" {
+		return
+	}
+
+	switch right.Kind() {
+	case "object":
+		doc, rat := parser.ExtractPrecedingComments(anchor, src, isTSComment, cleanTSComment)
+		sig := firstLine(assign, src)
+		modName := lastDotSegment(ns)
+		modIdx := len(res.Symbols)
+		res.Symbols = append(res.Symbols, parser.ParsedSymbol{
+			Symbol:      buildSymbol(assign, src, domain.SymbolModule, modName, ns, sig, doc, rat),
+			ParentIndex: parentIdx,
+		})
+
+		for i := uint(0); i < right.ChildCount(); i++ {
+			prop := right.Child(i)
+			if prop == nil {
+				continue
+			}
+			switch prop.Kind() {
+			case "pair":
+				keyNode := prop.ChildByFieldName("key")
+				valNode := prop.ChildByFieldName("value")
+				if keyNode == nil || valNode == nil {
+					continue
+				}
+				propName := strings.Trim(strings.TrimSpace(keyNode.Utf8Text(src)), `"'`)
+				if propName == "" {
+					continue
+				}
+				if valNode.Kind() == "function_expression" || valNode.Kind() == "arrow_function" {
+					body := valNode.ChildByFieldName("body")
+					pDoc, pRat := parser.ExtractPrecedingComments(prop, src, isTSComment, cleanTSComment)
+					if body != nil && body.Kind() == "statement_block" {
+						bodyRat := parser.ExtractLeadingBodyComments(body, src, isTSComment, cleanTSComment)
+						pRat = parser.AppendRationale(pRat, bodyRat)
+						*bodyRanges = append(*bodyRanges, [2]uint{body.StartByte(), body.EndByte()})
+					}
+					pSig := sigUpToBody(prop, body, src)
+					symIdx := len(res.Symbols)
+					res.Symbols = append(res.Symbols, parser.ParsedSymbol{
+						Symbol:      buildSymbol(prop, src, domain.SymbolMethod, propName, ns+"."+propName, pSig, pDoc, pRat),
+						ParentIndex: modIdx,
+					})
+					seenTypes := map[string]bool{}
+					collectTSTypeRefs(valNode.ChildByFieldName("parameters"), src, symIdx, seenTypes, res)
+					collectTSTypeRefs(valNode.ChildByFieldName("return_type"), src, symIdx, seenTypes, res)
+					collectTSCalls(body, src, symIdx, res)
+				} else if valNode.Kind() == "identifier" {
+					target := strings.TrimSpace(valNode.Utf8Text(src))
+					if target != "" {
+						res.Edges = append(res.Edges, parser.RawEdge{
+							FromSymbolIndex: modIdx,
+							ToName:          target,
+							Kind:            domain.EdgeCalls,
+							Confidence:      0.9,
+						})
+					}
+				}
+			case "method_definition":
+				extractFunc(prop, prop, src, ns, modIdx, domain.SymbolMethod, res, bodyRanges)
+			case "shorthand_property_identifier":
+				target := strings.TrimSpace(prop.Utf8Text(src))
+				if target != "" {
+					res.Edges = append(res.Edges, parser.RawEdge{
+						FromSymbolIndex: modIdx,
+						ToName:          target,
+						Kind:            domain.EdgeCalls,
+						Confidence:      0.9,
+					})
+				}
+			}
+		}
+
+	case "function_expression", "arrow_function":
+		body := right.ChildByFieldName("body")
+		doc, rat := parser.ExtractPrecedingComments(anchor, src, isTSComment, cleanTSComment)
+		if body != nil && body.Kind() == "statement_block" {
+			bodyRat := parser.ExtractLeadingBodyComments(body, src, isTSComment, cleanTSComment)
+			rat = parser.AppendRationale(rat, bodyRat)
+			*bodyRanges = append(*bodyRanges, [2]uint{body.StartByte(), body.EndByte()})
+		}
+		sig := sigUpToBody(assign, body, src)
+		name := lastDotSegment(ns)
+		symIdx := len(res.Symbols)
+		res.Symbols = append(res.Symbols, parser.ParsedSymbol{
+			Symbol:      buildSymbol(assign, src, domain.SymbolMethod, name, ns, sig, doc, rat),
+			ParentIndex: parentIdx,
+		})
+		seenTypes := map[string]bool{}
+		collectTSTypeRefs(right.ChildByFieldName("parameters"), src, symIdx, seenTypes, res)
+		collectTSTypeRefs(right.ChildByFieldName("return_type"), src, symIdx, seenTypes, res)
+		collectTSCalls(body, src, symIdx, res)
+	}
+}
+
+func stripGlobalExportRoot(left string) (string, bool) {
+	for _, prefix := range []string{"global.", "window.", "self.", "globalThis.", "module.exports.", "exports."} {
+		if strings.HasPrefix(left, prefix) {
+			rest := strings.TrimSpace(strings.TrimPrefix(left, prefix))
+			if rest != "" {
+				return rest, true
+			}
+		}
+	}
+	if left == "module.exports" {
+		return "exports", true
+	}
+	return "", false
+}
+
+func lastDotSegment(s string) string {
+	if idx := strings.LastIndexByte(s, '.'); idx >= 0 {
+		return s[idx+1:]
+	}
+	return s
+}
+
+// collectCallbackBodyRanges strips anonymous function/arrow callback blocks inside
+// top-level wiring statements (such as addEventListener, bindForm, or .then) so
+// browser IIFE skeletons stay compact instead of emitting raw event handler bodies.
+func collectCallbackBodyRanges(node *ts.Node, bodyRanges *[][2]uint) {
+	walkAll(node, func(n *ts.Node) {
+		if n.Kind() != "function_expression" && n.Kind() != "arrow_function" {
+			return
+		}
+		body := n.ChildByFieldName("body")
+		if body != nil && body.Kind() == "statement_block" {
+			*bodyRanges = append(*bodyRanges, [2]uint{body.StartByte(), body.EndByte()})
+		}
+	})
 }
 
 func findIIFEBody(exprStmt *ts.Node) *ts.Node {
