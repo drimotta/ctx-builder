@@ -14,6 +14,16 @@ const (
 	defaultProtocolVersion = "2025-03-26"
 	serverName             = "ctx-builder"
 
+	// serverInstructions is returned in InitializeResult.instructions so MCP
+	// clients that lazy-load tool schemas still surface concise usage guidance
+	// (e.g. via instructions.md) before the agent falls back to shell grepping.
+	serverInstructions = `Use ctx-builder before grepping or reading multiple files in a repository to assemble a token-budgeted, AST-aware context bundle.
+
+- ctx_query: Primary tool. Pass repo (absolute path to the repo/worktree) and query (verbatim natural-language question, ticket, or stack trace—do not strip timestamps, UUIDs, or file paths). Optional: budget, format (xml|md|json), depth, auto_index.
+- ctx_status: Check whether a repo/worktree is already indexed, how many files are stale, and which embedding provider is active.
+- ctx_index: Build or incrementally refresh a repo's external SQLite index (pass full: true to rebuild from scratch).
+- ctx_explain: Inspect hybrid vector + BM25 RRF scores, AST graph hops, and token budget cutoffs for a query.`
+
 	// maxMessageBytes caps a single JSON-RPC line at 10 MiB so large pasted
 	// stack traces or tickets do not trip bufio.Scanner's default 64 KiB limit.
 	maxMessageBytes = 10 * 1024 * 1024
@@ -162,6 +172,7 @@ func (s *Server) handleInitialize(req rpcRequest) rpcResponse {
 				"name":    serverName,
 				"version": s.version,
 			},
+			"instructions": serverInstructions,
 		},
 	}
 }

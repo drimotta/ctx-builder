@@ -103,6 +103,7 @@ func TestServerHandshakeAndToolsList(t *testing.T) {
 			Name    string `json:"name"`
 			Version string `json:"version"`
 		} `json:"serverInfo"`
+		Instructions string `json:"instructions"`
 	}
 	if err := json.Unmarshal(resps[0].Result, &initRes); err != nil {
 		t.Fatalf("unmarshal initialize result: %v", err)
@@ -115,6 +116,11 @@ func TestServerHandshakeAndToolsList(t *testing.T) {
 	}
 	if initRes.Capabilities.Tools == nil {
 		t.Errorf("expected tools capability to be declared")
+	}
+	for _, want := range []string{"ctx_query", "ctx_status", "ctx_index", "ctx_explain"} {
+		if !strings.Contains(initRes.Instructions, want) {
+			t.Errorf("initialize instructions missing %q: %q", want, initRes.Instructions)
+		}
 	}
 
 	if resps[1].Error != nil || string(resps[1].Result) != "{}" {
