@@ -3,7 +3,7 @@
 `ctx-builder` is a local-first Go CLI that turns natural-language work items (Jira/Linear tickets, Slack threads, Sentry alerts) into a **token-budgeted, dependency-aware context bundle** to kickstart an agentic coding session without bloating the context window.
 
 ## How It Works
-1. **Tree-sitter AST parsing** extracts functions, methods, classes, structs, traits, interfaces, doc + rationale comments, imports, call/type edges, and file skeletons across **Go, Ruby, Rust, TypeScript/JS, and Python**.
+1. **AST & template parsing** extracts functions, methods, classes, structs, traits, interfaces, frontend templates, doc + rationale comments, imports, call/type edges, and file skeletons across **Go, Ruby, Rust, TypeScript/JS (including TSX/JSX and browser IIFEs), Python**, plus frontend templating languages (**Go `.templ`**, **Ruby `.erb`/`.haml`/`.slim`**, and **Jinja2/Askama/Tera `.jinja`/`.jinja2`/`.j2`**).
 2. **Externalized embedded SQLite index** stores the AST graph, **FTS5 BM25** lexical index, and vector embeddings outside the target repository (`$XDG_DATA_HOME/ctx-builder/`), leaving target repos and git worktrees completely untouched.
 3. **Hybrid retrieval + AST graph expansion** fuses semantic vector similarity and BM25 lexical recall via Reciprocal Rank Fusion (RRF), expands 1–2 hops across referenced types, callees, and callers (including undocumented helpers so agents reuse existing code), and packs results into three tiers under your `--budget`:
    - **Tier 1**: Full source implementation for top matches and critical types.
