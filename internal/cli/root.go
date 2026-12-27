@@ -121,6 +121,7 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 		newIndexCmd(deps, &flags),
 		newQueryCmd(deps, &flags),
 		newExplainCmd(deps, &flags),
+		newMCPCmd(deps, &flags),
 	)
 	return root
 }
@@ -216,30 +217,39 @@ func newStatusCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			indexStatus := "not indexed"
-			if info, statErr := os.Stat(rt.IndexDBPath); statErr == nil {
-				indexStatus = fmt.Sprintf("indexed (%d bytes)", info.Size())
+			text, err := formatStatus(cmd.Context(), deps, rt)
+			if err != nil {
+				return err
 			}
-
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "repo:            %s\n", rt.RepoRoot)
-			fmt.Fprintf(out, "config_dir:      %s\n", rt.ConfigDir)
-			fmt.Fprintf(out, "index_db:        %s (%s)\n", rt.IndexDBPath, indexStatus)
-			fmt.Fprintf(out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
-			fmt.Fprintf(out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
-				rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
-			if deps.StatusProvider != nil {
-				extra, err := deps.StatusProvider.Status(cmd.Context(), rt)
-				if err != nil {
-					return err
-				}
-				if extra != "" {
-					_, _ = io.WriteString(out, extra)
-				}
-			}
-			return nil
+			_, err = io.WriteString(cmd.OutOrStdout(), text)
+			return err
 		},
 	}
+}
+
+func formatStatus(ctx context.Context, deps Dependencies, rt RuntimeContext) (string, error) {
+	indexStatus := "not indexed"
+	if info, statErr := os.Stat(rt.IndexDBPath); statErr == nil {
+		indexStatus = fmt.Sprintf("indexed (%d bytes)", info.Size())
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "repo:            %s\n", rt.RepoRoot)
+	fmt.Fprintf(&out, "config_dir:      %s\n", rt.ConfigDir)
+	fmt.Fprintf(&out, "index_db:        %s (%s)\n", rt.IndexDBPath, indexStatus)
+	fmt.Fprintf(&out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
+	fmt.Fprintf(&out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
+		rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
+	if deps.StatusProvider != nil {
+		extra, err := deps.StatusProvider.Status(ctx, rt)
+		if err != nil {
+			return "", err
+		}
+		if extra != "" {
+			out.WriteString(extra)
+		}
+	}
+	return out.String(), nil
 }
 
 func newIndexCmd(deps Dependencies, flags *globalFlags) *cobra.Command {

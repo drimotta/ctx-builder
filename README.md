@@ -43,6 +43,9 @@ pbpaste | ./bin/ctx-builder query --repo /path/to/repo --budget 12000 --format x
 
 # 5. Inspect scores, RRF ranks, graph hops, and budget cutoffs
 ./bin/ctx-builder explain --repo /path/to/repo "re-fetch key/tempo after adding a streaming link"
+
+# 6. Run as a stdio MCP server (exposes ctx_query, ctx_index, ctx_explain, ctx_status)
+./bin/ctx-builder mcp
 ```
 
 ### Using a Public Remote Embedding Provider
