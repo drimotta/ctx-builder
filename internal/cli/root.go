@@ -53,7 +53,7 @@ type QueryRequest struct {
 
 // Indexer executes repository AST parsing and incremental vector/FTS5 indexing.
 type Indexer interface {
-	Index(ctx context.Context, req IndexRequest) error
+	Index(ctx context.Context, req IndexRequest) (string, error)
 }
 
 // Querier executes hybrid retrieval, AST graph expansion, packing, and formatting.
@@ -66,17 +66,23 @@ type Explainer interface {
 	Explain(ctx context.Context, req QueryRequest) (string, error)
 }
 
+// StatusProvider inspects an existing worktree index for file, symbol, and staleness stats.
+type StatusProvider interface {
+	Status(ctx context.Context, rt RuntimeContext) (string, error)
+}
+
 // Dependencies injects I/O streams, environment hooks, and application services
 // into the CLI command tree.
 type Dependencies struct {
-	Stdin     io.Reader
-	Stdout    io.Writer
-	Stderr    io.Writer
-	LookupEnv config.EnvLookup
-	HomeDir   string
-	Indexer   Indexer
-	Querier   Querier
-	Explainer Explainer
+	Stdin          io.Reader
+	Stdout         io.Writer
+	Stderr         io.Writer
+	LookupEnv      config.EnvLookup
+	HomeDir        string
+	Indexer        Indexer
+	Querier        Querier
+	Explainer      Explainer
+	StatusProvider StatusProvider
 }
 
 type globalFlags struct {
@@ -222,6 +228,15 @@ func newStatusCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 			fmt.Fprintf(out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
 			fmt.Fprintf(out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
 				rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
+			if deps.StatusProvider != nil {
+				extra, err := deps.StatusProvider.Status(cmd.Context(), rt)
+				if err != nil {
+					return err
+				}
+				if extra != "" {
+					_, _ = io.WriteString(out, extra)
+				}
+			}
 			return nil
 		},
 	}
@@ -240,10 +255,15 @@ func newIndexCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 			if deps.Indexer == nil {
 				return fmt.Errorf("%w: index", ErrNotImplemented)
 			}
-			return deps.Indexer.Index(cmd.Context(), IndexRequest{
+			summary, err := deps.Indexer.Index(cmd.Context(), IndexRequest{
 				Runtime: rt,
 				Full:    full,
 			})
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), summary)
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&full, "full", false, "rebuild the repository index from scratch")

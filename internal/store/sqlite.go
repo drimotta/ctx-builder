@@ -29,11 +29,13 @@ type SQLiteStore struct {
 
 // OpenSQLite opens (or creates) the SQLite index database at dbPath and ensures
 // the schema matches the requested vector dimensions.
+// Passing dimensions == 0 opens an existing database using its recorded
+// vector_dimensions metadata (useful for read-only inspection such as `status`).
 // Creating parent directories automatically lets external XDG database paths work
 // without manual setup.
 func OpenSQLite(dbPath string, dimensions int) (*SQLiteStore, error) {
-	if dimensions <= 0 {
-		return nil, fmt.Errorf("vector dimensions must be positive, got %d", dimensions)
+	if dimensions < 0 {
+		return nil, fmt.Errorf("vector dimensions must be >= 0, got %d", dimensions)
 	}
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -153,10 +155,18 @@ func (s *SQLiteStore) migrate(enableWAL bool) error {
 	}
 	if ok {
 		parsed, convErr := strconv.Atoi(existingDims)
-		if convErr != nil || parsed != s.dimensions {
+		if convErr != nil || parsed <= 0 {
+			return fmt.Errorf("corrupt vector_dimensions metadata %q", existingDims)
+		}
+		if s.dimensions == 0 {
+			s.dimensions = parsed
+		} else if parsed != s.dimensions {
 			return fmt.Errorf("index database has vector_dimensions=%s, requested %d (re-run with --full to rebuild)", existingDims, s.dimensions)
 		}
 	} else {
+		if s.dimensions <= 0 {
+			return fmt.Errorf("cannot initialize new index database without positive vector dimensions")
+		}
 		if err := s.SetMeta(ctx, "vector_dimensions", strconv.Itoa(s.dimensions)); err != nil {
 			return err
 		}

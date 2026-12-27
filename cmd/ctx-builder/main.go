@@ -6,11 +6,18 @@ import (
 	"fmt"
 	"os"
 
+	"softwares.drimotta.dev/ctx-builder/internal/app"
 	"softwares.drimotta.dev/ctx-builder/internal/cli"
 )
 
 func main() {
-	cmd := cli.NewRootCmd(cli.Dependencies{})
+	svc := app.NewService()
+	cmd := cli.NewRootCmd(cli.Dependencies{
+		Indexer:        svc,
+		Querier:        svc,
+		Explainer:      svc,
+		StatusProvider: svc,
+	})
 	if err := cmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
