@@ -219,6 +219,7 @@ func (s *Service) runQueryPipeline(
 		Query:     req.RawQuery,
 		Expanded:  expanded,
 		Budget:    req.Budget,
+		Compact:   req.Compact,
 	})
 	if err != nil {
 		return retriever.Result{}, graph.ExpandedGraph{}, packer.Result{}, err

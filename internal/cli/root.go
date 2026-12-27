@@ -48,6 +48,7 @@ type QueryRequest struct {
 	Budget    int
 	Format    string
 	Depth     int
+	Compact   bool
 	AutoIndex bool
 }
 
@@ -286,6 +287,7 @@ func newQueryCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 		budget    int
 		format    string
 		depth     int
+		compact   bool
 		autoIndex bool
 	)
 	cmd := &cobra.Command{
@@ -327,6 +329,7 @@ func newQueryCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 				Budget:    effectiveBudget,
 				Format:    effectiveFormat,
 				Depth:     effectiveDepth,
+				Compact:   compact,
 				AutoIndex: effectiveAutoIndex,
 			})
 			if err != nil {
@@ -340,6 +343,7 @@ func newQueryCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 	cmd.Flags().IntVar(&budget, "budget", 0, "maximum token budget for the output context bundle")
 	cmd.Flags().StringVar(&format, "format", "", "output format: xml, md, or json")
 	cmd.Flags().IntVar(&depth, "depth", 0, "AST graph expansion hop depth")
+	cmd.Flags().BoolVar(&compact, "compact", false, "emit symbol map, dependency edges, and signatures only (omit full bodies and skeletons)")
 	cmd.Flags().BoolVar(&autoIndex, "auto-index", true, "refresh stale files before querying")
 	return cmd
 }

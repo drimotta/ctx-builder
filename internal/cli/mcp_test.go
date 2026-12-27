@@ -81,6 +81,7 @@ func TestCLIMCPSubcommandDispatchesAndEnforcesPrivacyGuard(t *testing.T) {
 	}
 
 	type toolResp struct {
+		ID     json.RawMessage `json:"id"`
 		Result struct {
 			Content []struct {
 				Text string `json:"text"`
@@ -88,31 +89,70 @@ func TestCLIMCPSubcommandDispatchesAndEnforcesPrivacyGuard(t *testing.T) {
 			IsError bool `json:"isError"`
 		} `json:"result"`
 	}
+	byID := make(map[string]toolResp, len(lines))
+	for _, line := range lines {
+		var r toolResp
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("unmarshal response line %q: %v", line, err)
+		}
+		byID[strings.TrimSpace(string(r.ID))] = r
+	}
 
 	// Response 3: ctx_status with default local provider succeeds.
-	var statusOK toolResp
-	if err := json.Unmarshal([]byte(lines[2]), &statusOK); err != nil {
-		t.Fatalf("unmarshal status response: %v", err)
-	}
+	statusOK := byID["3"]
 	if statusOK.Result.IsError || len(statusOK.Result.Content) == 0 || !strings.Contains(statusOK.Result.Content[0].Text, "local-ollama") {
 		t.Errorf("unexpected ctx_status response: %+v", statusOK)
 	}
 
 	// Response 4: remote provider blocked by privacy guard.
-	var statusBlocked toolResp
-	if err := json.Unmarshal([]byte(lines[3]), &statusBlocked); err != nil {
-		t.Fatalf("unmarshal blocked status response: %v", err)
-	}
+	statusBlocked := byID["4"]
 	if !statusBlocked.Result.IsError || len(statusBlocked.Result.Content) == 0 || !strings.Contains(statusBlocked.Result.Content[0].Text, "remote") {
 		t.Errorf("expected privacy guard error for remote provider, got: %+v", statusBlocked)
 	}
 
 	// Response 5: remote provider permitted when allow_remote is true.
-	var statusAllowed toolResp
-	if err := json.Unmarshal([]byte(lines[4]), &statusAllowed); err != nil {
-		t.Fatalf("unmarshal allowed status response: %v", err)
-	}
+	statusAllowed := byID["5"]
 	if statusAllowed.Result.IsError || len(statusAllowed.Result.Content) == 0 || !strings.Contains(statusAllowed.Result.Content[0].Text, "gemini-public") {
 		t.Errorf("expected gemini-public to succeed with allow_remote=true, got: %+v", statusAllowed)
+	}
+}
+
+func TestCLIMCPDefaultQueryBudgetIsInlineFriendlyAndPropagatesCompact(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	dataDir := filepath.Join(tmp, "data")
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.WriteDefaultFiles(cfgDir, false); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ctx_query","arguments":{"query":"find streaming resolver","compact":true}}}` + "\n"
+	stub := &stubQuerier{}
+	var stdout, stderr bytes.Buffer
+
+	cmd := cli.NewRootCmd(cli.Dependencies{
+		Stdin:   strings.NewReader(requests),
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+		Querier: stub,
+	})
+	cmd.SetArgs([]string{
+		"mcp",
+		"--config-dir", cfgDir,
+		"--data-dir", dataDir,
+		"--repo", repoDir,
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("mcp subcommand failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if stub.gotReq.Budget != 4000 {
+		t.Errorf("default MCP budget = %d, want 4000", stub.gotReq.Budget)
+	}
+	if !stub.gotReq.Compact {
+		t.Errorf("expected Compact=true to propagate to QueryRequest")
 	}
 }

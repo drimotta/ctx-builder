@@ -24,6 +24,9 @@ type Request struct {
 	Query     string
 	Expanded  graph.ExpandedGraph
 	Budget    int
+	// Compact restricts output to symbol map, dependency edges, and Tier 2
+	// signatures + doc/rationale comments, skipping Tier 1 bodies and Tier 3 skeletons.
+	Compact   bool
 }
 
 // DroppedItem explains why a candidate symbol was omitted during packing.
@@ -65,6 +68,12 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 
 	tier1Cap := used + int(float64(budget-used)*0.65)
 	tier2Cap := used + int(float64(budget-used)*0.85)
+	if req.Compact {
+		// In compact mode, devote the entire remaining budget to Tier 2
+		// signatures + comments so callers get maximal symbol coverage inline.
+		tier1Cap = used
+		tier2Cap = budget
+	}
 
 	fileCache := make(map[string][]byte)
 	loadFile := func(relPath string) []byte {
@@ -118,7 +127,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 			fullCost > largeContainerTokenThreshold
 
 		// Prefer Tier 1 for top seeds and high-value non-container symbols within Tier 1 cap.
-		if !isLargeContainer && used+fullCost <= tier1Cap && used+fullCost <= budget {
+		if !req.Compact && !isLargeContainer && used+fullCost <= tier1Cap && used+fullCost <= budget {
 			bundle.Symbols = append(bundle.Symbols, domain.BundleSymbol{
 				Symbol:   sym,
 				FilePath: filePath,
@@ -178,20 +187,22 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 	}
 
 	// Tier 3: Pack condensed AST skeletons for files touched by Tier 1/2 symbols.
-	for _, fp := range touchedFilesOrder {
-		skel, ok, err := st.GetFileSkeleton(ctx, fp)
-		if err != nil {
-			return Result{}, fmt.Errorf("load skeleton for %q: %w", fp, err)
+	if !req.Compact {
+		for _, fp := range touchedFilesOrder {
+			skel, ok, err := st.GetFileSkeleton(ctx, fp)
+			if err != nil {
+				return Result{}, fmt.Errorf("load skeleton for %q: %w", fp, err)
+			}
+			if !ok || strings.TrimSpace(skel.Content) == "" {
+				continue
+			}
+			cost := parser.EstimateTokens(skel.Content) + 10
+			if used+cost > budget {
+				continue
+			}
+			bundle.Skeletons = append(bundle.Skeletons, skel)
+			used += cost
 		}
-		if !ok || strings.TrimSpace(skel.Content) == "" {
-			continue
-		}
-		cost := parser.EstimateTokens(skel.Content) + 10
-		if used+cost > budget {
-			continue
-		}
-		bundle.Skeletons = append(bundle.Skeletons, skel)
-		used += cost
 	}
 
 	// Retain only edges connecting symbols actually included in the bundle,

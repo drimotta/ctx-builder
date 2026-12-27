@@ -16,6 +16,9 @@ type QueryParams struct {
 	Budget      int    `json:"budget"`
 	Format      string `json:"format"`
 	Depth       int    `json:"depth"`
+	// Compact emits only the symbol map, dependency edges, and Tier 2 signatures
+	// (no full implementations or file skeletons) for fast inline orientation.
+	Compact     bool   `json:"compact"`
 	// AutoIndex uses a pointer so callers can distinguish an omitted field
 	// (fall back to config.yml defaults) from an explicit false override.
 	AutoIndex   *bool  `json:"auto_index"`
@@ -73,7 +76,11 @@ func ToolDefinitions() []ToolDefinition {
 	}
 	budgetProp := map[string]any{
 		"type":        "integer",
-		"description": "Maximum token budget for the packed context bundle (defaults to config.yml).",
+		"description": "Maximum token budget for the packed context bundle (defaults to 4000 over MCP for inline-friendly output; pass 8000-12000 for larger bundles).",
+	}
+	compactProp := map[string]any{
+		"type":        "boolean",
+		"description": "Return a compact bundle containing only the symbol map, dependency edges, and signatures + doc comments (omits full bodies and file skeletons).",
 	}
 	depthProp := map[string]any{
 		"type":        "integer",
@@ -100,6 +107,7 @@ func ToolDefinitions() []ToolDefinition {
 						"description": "Output format for the packed bundle (defaults to config.yml).",
 					},
 					"depth":        depthProp,
+					"compact":      compactProp,
 					"auto_index":   autoIndexProp,
 					"provider":     providerProp,
 					"allow_remote": allowRemoteProp,
@@ -133,6 +141,7 @@ func ToolDefinitions() []ToolDefinition {
 					"repo":         repoProp,
 					"budget":       budgetProp,
 					"depth":        depthProp,
+					"compact":      compactProp,
 					"auto_index":   autoIndexProp,
 					"provider":     providerProp,
 					"allow_remote": allowRemoteProp,

@@ -228,3 +228,65 @@ func (c *Client) decode(key string) Issue {
 		t.Errorf("expected non-receiver edges preserved (issue=%v decode=%v); edges=%+v", hasTypeIssue, hasCallDecode, res.Bundle.Edges)
 	}
 }
+
+func TestPackCompactModeEmitsOnlySignaturesAndNoSkeletons(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+
+	src := `package tracker
+
+// Fetch retrieves an issue by key.
+func Fetch(key string) string {
+	return "issue:" + key
+}
+`
+	if err := os.WriteFile(filepath.Join(repo, "tracker.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := parser.NewRegistry(golang.New())
+	st, err := store.OpenSQLite(":memory:", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	emb := embedder.NewHashEmbedder("test:16", 16)
+	if _, err := indexer.New(reg, st, emb).Index(ctx, indexer.Options{RepoRoot: repo}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := st.ListAllSymbols(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nodes []graph.Node
+	for _, r := range all {
+		nodes = append(nodes, graph.Node{Record: r, Score: 1.0, Reason: "seed"})
+	}
+
+	res, err := packer.Pack(ctx, st, packer.Request{
+		RepoRoot: repo,
+		Query:    "fetch issue",
+		Expanded: graph.ExpandedGraph{Nodes: nodes},
+		Budget:   4000,
+		Compact:  true,
+	})
+	if err != nil {
+		t.Fatalf("Pack(compact) error: %v", err)
+	}
+	if len(res.Bundle.Symbols) == 0 {
+		t.Fatal("expected symbols in compact bundle")
+	}
+	for _, s := range res.Bundle.Symbols {
+		if s.Tier != domain.TierSignature {
+			t.Errorf("symbol %s tier = %q, want %q in compact mode", s.Symbol.QualifiedName, s.Tier, domain.TierSignature)
+		}
+		if strings.Contains(s.Source, `"issue:"`) {
+			t.Errorf("compact mode should omit full body, got:\n%s", s.Source)
+		}
+	}
+	if len(res.Bundle.Skeletons) != 0 {
+		t.Errorf("expected 0 file skeletons in compact mode, got %d", len(res.Bundle.Skeletons))
+	}
+}

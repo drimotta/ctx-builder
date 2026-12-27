@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"softwares.drimotta.dev/ctx-builder/internal/mcp"
 )
 
 type stubBackend struct {
+	mu         sync.Mutex
 	gotQuery   mcp.QueryParams
 	gotIndex   mcp.IndexParams
 	gotExplain mcp.QueryParams
@@ -25,26 +28,49 @@ type stubBackend struct {
 	explainErr  error
 	statusResp  string
 	statusErr   error
+
+	onQuery  func(context.Context, mcp.QueryParams) (string, error)
+	onStatus func(context.Context, mcp.StatusParams) (string, error)
 }
 
-func (s *stubBackend) Query(_ context.Context, p mcp.QueryParams) (string, error) {
+func (s *stubBackend) Query(ctx context.Context, p mcp.QueryParams) (string, error) {
+	s.mu.Lock()
 	s.gotQuery = p
-	return s.queryResp, s.queryErr
+	hook := s.onQuery
+	resp, err := s.queryResp, s.queryErr
+	s.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, p)
+	}
+	return resp, err
 }
 
 func (s *stubBackend) Index(_ context.Context, p mcp.IndexParams) (string, error) {
+	s.mu.Lock()
 	s.gotIndex = p
-	return s.indexResp, s.indexErr
+	resp, err := s.indexResp, s.indexErr
+	s.mu.Unlock()
+	return resp, err
 }
 
 func (s *stubBackend) Explain(_ context.Context, p mcp.QueryParams) (string, error) {
+	s.mu.Lock()
 	s.gotExplain = p
-	return s.explainResp, s.explainErr
+	resp, err := s.explainResp, s.explainErr
+	s.mu.Unlock()
+	return resp, err
 }
 
-func (s *stubBackend) Status(_ context.Context, p mcp.StatusParams) (string, error) {
+func (s *stubBackend) Status(ctx context.Context, p mcp.StatusParams) (string, error) {
+	s.mu.Lock()
 	s.gotStatus = p
-	return s.statusResp, s.statusErr
+	hook := s.onStatus
+	resp, err := s.statusResp, s.statusErr
+	s.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, p)
+	}
+	return resp, err
 }
 
 type rpcResponse struct {
@@ -182,6 +208,7 @@ func TestServerToolCallsDispatchAndPreserveRawQuery(t *testing.T) {
 				"budget":       6000,
 				"format":       "xml",
 				"depth":        2,
+				"compact":      true,
 				"auto_index":   false,
 				"provider":     "local-ollama",
 				"allow_remote": false,
@@ -199,12 +226,13 @@ func TestServerToolCallsDispatchAndPreserveRawQuery(t *testing.T) {
 	if len(resps) != 4 {
 		t.Fatalf("expected 4 responses, got %d", len(resps))
 	}
+	byID := indexByID(resps)
 
 	// Verify raw query is preserved verbatim (never stripped or trimmed).
 	if backend.gotQuery.Query != rawAlert {
 		t.Errorf("gotQuery.Query = %q, want %q", backend.gotQuery.Query, rawAlert)
 	}
-	if backend.gotQuery.Repo != "/repo" || backend.gotQuery.Budget != 6000 || backend.gotQuery.Format != "xml" || backend.gotQuery.Depth != 2 {
+	if backend.gotQuery.Repo != "/repo" || backend.gotQuery.Budget != 6000 || backend.gotQuery.Format != "xml" || backend.gotQuery.Depth != 2 || !backend.gotQuery.Compact {
 		t.Errorf("unexpected gotQuery params: %+v", backend.gotQuery)
 	}
 	if backend.gotQuery.AutoIndex == nil || *backend.gotQuery.AutoIndex != false {
@@ -227,11 +255,68 @@ func TestServerToolCallsDispatchAndPreserveRawQuery(t *testing.T) {
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
-	if err := json.Unmarshal(resps[0].Result, &callRes); err != nil {
+	if err := json.Unmarshal(byID["10"].Result, &callRes); err != nil {
 		t.Fatalf("unmarshal ctx_query call result: %v", err)
 	}
 	if callRes.IsError || len(callRes.Content) != 1 || callRes.Content[0].Text != "<context>bundle</context>" {
 		t.Errorf("unexpected ctx_query result: %+v", callRes)
+	}
+}
+
+func indexByID(resps []rpcResponse) map[string]rpcResponse {
+	out := make(map[string]rpcResponse, len(resps))
+	for _, r := range resps {
+		out[strings.TrimSpace(string(r.ID))] = r
+	}
+	return out
+}
+
+func TestServerDispatchesToolCallsConcurrently(t *testing.T) {
+	queryStarted := make(chan struct{})
+	statusFinished := make(chan struct{})
+
+	backend := &stubBackend{
+		onQuery: func(ctx context.Context, _ mcp.QueryParams) (string, error) {
+			close(queryStarted)
+			// Block until ctx_status completes; under serial dispatch this deadlocks until timeout.
+			select {
+			case <-statusFinished:
+				return "<context>ok</context>", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		},
+		onStatus: func(_ context.Context, _ mcp.StatusParams) (string, error) {
+			<-queryStarted
+			close(statusFinished)
+			return "repo: /repo (indexed)", nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ctx_query","arguments":{"repo":"/repo","query":"slow cold index"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ctx_status","arguments":{"repo":"/repo"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	srv := mcp.NewServer(backend, "0.1.0")
+	if err := srv.Serve(ctx, strings.NewReader(input), &out); err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+
+	rawLines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rawLines) != 2 {
+		t.Fatalf("expected 2 responses, got %d:\n%s", len(rawLines), out.String())
+	}
+	var first rpcResponse
+	if err := json.Unmarshal([]byte(rawLines[0]), &first); err != nil {
+		t.Fatalf("unmarshal first response: %v", err)
+	}
+	if string(first.ID) != "2" {
+		t.Errorf("expected fast ctx_status (id=2) to finish before blocked ctx_query (id=1), got first id=%s", first.ID)
 	}
 }
 
@@ -251,22 +336,23 @@ func TestServerErrorsAndToolErrorPropagation(t *testing.T) {
 	if len(resps) != 5 {
 		t.Fatalf("expected 5 responses, got %d", len(resps))
 	}
-	if resps[0].Error == nil || resps[0].Error.Code != -32700 {
-		t.Errorf("expected parse error -32700, got %+v", resps[0].Error)
+	byID := indexByID(resps)
+	if byID[""].Error == nil || byID[""].Error.Code != -32700 {
+		t.Errorf("expected parse error -32700, got %+v", byID[""].Error)
 	}
-	if resps[1].Error == nil || resps[1].Error.Code != -32601 {
-		t.Errorf("expected method not found -32601, got %+v", resps[1].Error)
+	if byID["1"].Error == nil || byID["1"].Error.Code != -32601 {
+		t.Errorf("expected method not found -32601, got %+v", byID["1"].Error)
 	}
-	if resps[2].Error == nil || resps[2].Error.Code != -32602 {
-		t.Errorf("expected invalid params -32602 for unknown tool, got %+v", resps[2].Error)
+	if byID["2"].Error == nil || byID["2"].Error.Code != -32602 {
+		t.Errorf("expected invalid params -32602 for unknown tool, got %+v", byID["2"].Error)
 	}
-	if resps[3].Error == nil || resps[3].Error.Code != -32602 {
-		t.Errorf("expected invalid params -32602 for missing query, got %+v", resps[3].Error)
+	if byID["3"].Error == nil || byID["3"].Error.Code != -32602 {
+		t.Errorf("expected invalid params -32602 for missing query, got %+v", byID["3"].Error)
 	}
 
 	// Backend errors should surface as MCP CallToolResult{isError: true} rather than transport errors.
-	if resps[4].Error != nil {
-		t.Fatalf("expected tool error inside result, got JSON-RPC error %+v", resps[4].Error)
+	if byID["4"].Error != nil {
+		t.Fatalf("expected tool error inside result, got JSON-RPC error %+v", byID["4"].Error)
 	}
 	var toolRes struct {
 		Content []struct {
@@ -274,7 +360,7 @@ func TestServerErrorsAndToolErrorPropagation(t *testing.T) {
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
-	if err := json.Unmarshal(resps[4].Result, &toolRes); err != nil {
+	if err := json.Unmarshal(byID["4"].Result, &toolRes); err != nil {
 		t.Fatalf("unmarshal tool error result: %v", err)
 	}
 	if !toolRes.IsError || len(toolRes.Content) != 1 || !strings.Contains(toolRes.Content[0].Text, "remote provider blocked") {

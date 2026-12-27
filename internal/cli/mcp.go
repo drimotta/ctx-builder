@@ -9,7 +9,13 @@ import (
 	"softwares.drimotta.dev/ctx-builder/internal/mcp"
 )
 
-const mcpServerVersion = "0.1.0"
+const (
+	mcpServerVersion = "0.1.0"
+	// defaultMCPQueryBudget caps omitted MCP budgets at 4000 tokens so coding
+	// harnesses keep context bundles inline instead of offloading 1500-line
+	// outputs to temporary files that agents skip reading.
+	defaultMCPQueryBudget = 4000
+)
 
 func newMCPCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{
@@ -97,6 +103,9 @@ func (b *mcpBackend) Status(ctx context.Context, p mcp.StatusParams) (string, er
 
 func buildQueryRequest(rt RuntimeContext, p mcp.QueryParams) QueryRequest {
 	budget := rt.AppConfig.Defaults.Budget
+	if budget <= 0 || budget > defaultMCPQueryBudget {
+		budget = defaultMCPQueryBudget
+	}
 	if p.Budget > 0 {
 		budget = p.Budget
 	}
@@ -119,6 +128,7 @@ func buildQueryRequest(rt RuntimeContext, p mcp.QueryParams) QueryRequest {
 		Budget:    budget,
 		Format:    format,
 		Depth:     depth,
+		Compact:   p.Compact,
 		AutoIndex: autoIndex,
 	}
 }

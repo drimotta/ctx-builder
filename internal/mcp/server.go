@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 )
 
 const (
@@ -19,7 +20,7 @@ const (
 	// (e.g. via instructions.md) before the agent falls back to shell grepping.
 	serverInstructions = `Use ctx-builder before grepping or reading multiple files in a repository to assemble a token-budgeted, AST-aware context bundle.
 
-- ctx_query: Primary tool. Pass repo (absolute path to the repo/worktree) and query (verbatim natural-language question, ticket, or stack trace—do not strip timestamps, UUIDs, or file paths). Optional: budget, format (xml|md|json), depth, auto_index.
+- ctx_query: Primary tool. Pass repo (absolute path to the repo/worktree) and query (verbatim natural-language question, ticket, or stack trace—do not strip timestamps, UUIDs, or file paths). Defaults to a 4000-token inline-friendly budget over MCP; pass compact: true for a fast symbol map + signatures + edges without full bodies/skeletons, or budget: 8000-12000 for deeper code context. Optional: budget, compact, format (xml|md|json), depth, auto_index.
 - ctx_status: Check whether a repo/worktree is already indexed, how many files are stale, and which embedding provider is active.
 - ctx_index: Build or incrementally refresh a repo's external SQLite index (pass full: true to rebuild from scratch).
 - ctx_explain: Inspect hybrid vector + BM25 RRF scores, AST graph hops, and token budget cutoffs for a query.`
@@ -82,14 +83,37 @@ type callToolResult struct {
 
 // Serve reads newline-delimited JSON-RPC messages from in and writes responses
 // to out until in reaches EOF or ctx is canceled.
+//
+// Lifecycle methods (initialize, ping, tools/list) run synchronously to keep
+// handshake ordering deterministic, while tools/call requests dispatch
+// concurrently so fast calls like ctx_status never block behind a cold index.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), maxMessageBytes)
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 
+	var (
+		writeMu  sync.Mutex
+		writeErr error
+		wg       sync.WaitGroup
+	)
+	writeResp := func(resp rpcResponse) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if writeErr != nil {
+			return writeErr
+		}
+		if err := enc.Encode(resp); err != nil {
+			writeErr = fmt.Errorf("write mcp response: %w", err)
+			return writeErr
+		}
+		return nil
+	}
+
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
+			wg.Wait()
 			return err
 		}
 		line := strings.TrimSpace(scanner.Text())
@@ -97,54 +121,68 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			continue
 		}
 
-		resp, send := s.handleLine(ctx, []byte(line))
-		if !send {
+		var req rpcRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			if err := writeResp(rpcResponse{
+				JSONRPC: "2.0",
+				Error:   &rpcError{Code: codeParseError, Message: fmt.Sprintf("invalid JSON: %v", err)},
+			}); err != nil {
+				wg.Wait()
+				return err
+			}
 			continue
 		}
-		if err := enc.Encode(resp); err != nil {
-			return fmt.Errorf("write mcp response: %w", err)
+
+		// JSON-RPC notifications omit "id" (or pass null) and must not elicit a reply
+		// per the MCP stdio specification.
+		if isNotification(req.ID) {
+			continue
+		}
+
+		if req.Method == "tools/call" {
+			wg.Add(1)
+			go func(r rpcRequest) {
+				defer wg.Done()
+				_ = writeResp(s.handleToolCall(ctx, r))
+			}(req)
+			continue
+		}
+
+		resp := s.handleSyncRequest(req)
+		if err := writeResp(resp); err != nil {
+			wg.Wait()
+			return err
 		}
 	}
+
+	wg.Wait()
 	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read mcp input: %w", err)
 	}
-	return nil
+	writeMu.Lock()
+	err := writeErr
+	writeMu.Unlock()
+	return err
 }
 
-func (s *Server) handleLine(ctx context.Context, raw []byte) (rpcResponse, bool) {
-	var req rpcRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return rpcResponse{
-			JSONRPC: "2.0",
-			Error:   &rpcError{Code: codeParseError, Message: fmt.Sprintf("invalid JSON: %v", err)},
-		}, true
-	}
-
-	// JSON-RPC notifications omit "id" (or pass null) and must not elicit a reply
-	// per the MCP stdio specification.
-	if isNotification(req.ID) {
-		return rpcResponse{}, false
-	}
-
+func (s *Server) handleSyncRequest(req rpcRequest) rpcResponse {
 	switch req.Method {
 	case "initialize":
-		return s.handleInitialize(req), true
+		return s.handleInitialize(req)
 	case "ping":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, true
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
 	case "tools/list":
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{"tools": ToolDefinitions()},
-		}, true
-	case "tools/call":
-		return s.handleToolCall(ctx, req), true
+		}
 	default:
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Error:   &rpcError{Code: codeMethodNotFound, Message: fmt.Sprintf("method not found: %s", req.Method)},
-		}, true
+		}
 	}
 }
 
