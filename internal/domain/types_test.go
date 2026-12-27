@@ -14,6 +14,9 @@ func TestLanguageValidation(t *testing.T) {
 		domain.LangRust,
 		domain.LangTypeScript,
 		domain.LangPython,
+		domain.LangTempl,
+		domain.LangRubyTemplate,
+		domain.LangJinja,
 	}
 	for _, lang := range valid {
 		if !lang.IsValid() {

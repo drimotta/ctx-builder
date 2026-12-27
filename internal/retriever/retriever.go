@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|py)\b`)
+	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|py|templ|erb|haml|slim|jinja|jinja2|j2)\b`)
 	identPattern    = regexp.MustCompile(`\b(?:[A-Z][A-Za-z0-9]*(?:(?:::|\.)[A-Za-z0-9_]+)*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b`)
 )
 

@@ -13,13 +13,17 @@ const (
 	LangRuby       Language = "ruby"
 	LangRust       Language = "rust"
 	LangTypeScript Language = "typescript"
-	LangPython     Language = "python"
+	LangPython       Language = "python"
+	LangTempl        Language = "templ"
+	LangRubyTemplate Language = "ruby-template"
+	LangJinja        Language = "jinja"
 )
 
 // IsValid reports whether l is one of the supported languages.
 func (l Language) IsValid() bool {
 	switch l {
-	case LangGo, LangRuby, LangRust, LangTypeScript, LangPython:
+	case LangGo, LangRuby, LangRust, LangTypeScript, LangPython,
+		LangTempl, LangRubyTemplate, LangJinja:
 		return true
 	default:
 		return false

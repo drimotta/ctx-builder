@@ -216,6 +216,16 @@ func fenceLangForPath(p string) string {
 		return "javascript"
 	case ".py":
 		return "python"
+	case ".templ":
+		return "templ"
+	case ".erb":
+		return "erb"
+	case ".haml":
+		return "haml"
+	case ".slim":
+		return "slim"
+	case ".jinja", ".jinja2", ".j2":
+		return "jinja"
 	default:
 		return ""
 	}
