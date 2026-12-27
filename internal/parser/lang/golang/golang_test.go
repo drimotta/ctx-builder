@@ -76,6 +76,19 @@ func TestGoPackExtractsSymbolsCommentsEdgesAndSkeleton(t *testing.T) {
 		}
 	}
 
+	// Single-spec type declarations should span the leading "type " keyword so
+	// Tier 1 snippets render valid Go (`type Song struct { ... }`).
+	songSym := byName["songs.Song"].Symbol
+	songSlice := sampleGoSource[songSym.StartByte:songSym.EndByte]
+	if !strings.HasPrefix(songSlice, "type Song struct") {
+		t.Errorf("Song source span = %q, want prefix %q", songSlice, "type Song struct")
+	}
+	analyzerSym := byName["songs.AudioAnalyzer"].Symbol
+	analyzerSlice := sampleGoSource[analyzerSym.StartByte:analyzerSym.EndByte]
+	if !strings.HasPrefix(analyzerSlice, "type AudioAnalyzer interface") {
+		t.Errorf("AudioAnalyzer source span = %q, want prefix %q", analyzerSlice, "type AudioAnalyzer interface")
+	}
+
 	refresh := byName["songs.Song.RefreshMetadata"].Symbol
 	if !strings.Contains(refresh.DocComment, "re-fetches key and tempo") {
 		t.Errorf("expected doc comment on RefreshMetadata, got %q", refresh.DocComment)

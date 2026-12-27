@@ -131,10 +131,19 @@ func extractTypeDecl(decl *ts.Node, src []byte, pkgName string, res *parser.Pars
 			doc, rat = declDoc, declRat
 		}
 
+		// For single-spec type declarations (`type Foo struct { ... }`), anchor
+		// the symbol span on the enclosing type_declaration so Tier 1 snippets
+		// preserve the leading `type ` keyword. Grouped `type (...)` blocks stay
+		// scoped to each individual type_spec.
+		spanNode := spec
+		if len(specs) == 1 && idx == 0 {
+			spanNode = decl
+		}
+
 		sig := buildTypeSignature(spec, typeNode, src)
 		symIdx := len(res.Symbols)
 		res.Symbols = append(res.Symbols, parser.ParsedSymbol{
-			Symbol:      buildSymbol(spec, src, kind, name, qualify(pkgName, name), sig, doc, rat),
+			Symbol:      buildSymbol(spanNode, src, kind, name, qualify(pkgName, name), sig, doc, rat),
 			ParentIndex: -1,
 		})
 

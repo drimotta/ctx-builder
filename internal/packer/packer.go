@@ -117,10 +117,10 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 			continue
 		}
 
-		fullSnippet := renderFullSnippet(loadFile(filePath), sym)
+		fullSnippet := renderFullSnippet(loadFile(filePath), sym, node.Record.Language)
 		fullCost := parser.EstimateTokens(fullSnippet) + 12
 
-		sigSnippet := renderSignatureSnippet(sym)
+		sigSnippet := renderSignatureSnippet(sym, node.Record.Language)
 		sigCost := parser.EstimateTokens(sigSnippet) + 10
 
 		isLargeContainer := (sym.Kind == domain.SymbolClass || sym.Kind == domain.SymbolModule) &&
@@ -225,7 +225,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 	}, nil
 }
 
-func renderFullSnippet(fileBytes []byte, sym domain.Symbol) string {
+func renderFullSnippet(fileBytes []byte, sym domain.Symbol, lang domain.Language) string {
 	var body string
 	if len(fileBytes) > 0 && sym.StartByte >= 0 && sym.EndByte > sym.StartByte && sym.EndByte <= len(fileBytes) {
 		body = strings.TrimSpace(string(fileBytes[sym.StartByte:sym.EndByte]))
@@ -235,28 +235,42 @@ func renderFullSnippet(fileBytes []byte, sym domain.Symbol) string {
 
 	var b strings.Builder
 	if doc := strings.TrimSpace(sym.DocComment); doc != "" {
-		b.WriteString("// Doc: ")
-		b.WriteString(strings.ReplaceAll(doc, "\n", "\n// "))
-		b.WriteByte('\n')
+		writeCommentBlock(&b, lang, "Doc", doc)
 	}
 	b.WriteString(body)
 	return b.String()
 }
 
-func renderSignatureSnippet(sym domain.Symbol) string {
+func renderSignatureSnippet(sym domain.Symbol, lang domain.Language) string {
 	var b strings.Builder
 	if doc := strings.TrimSpace(sym.DocComment); doc != "" {
-		b.WriteString("# Doc: ")
-		b.WriteString(strings.ReplaceAll(doc, "\n", "\n# "))
-		b.WriteByte('\n')
+		writeCommentBlock(&b, lang, "Doc", doc)
 	}
 	if rat := strings.TrimSpace(sym.RationaleComment); rat != "" {
-		b.WriteString("# Rationale: ")
-		b.WriteString(strings.ReplaceAll(rat, "\n", "\n# "))
-		b.WriteByte('\n')
+		writeCommentBlock(&b, lang, "Rationale", rat)
 	}
 	b.WriteString(sym.Signature)
 	return b.String()
+}
+
+// writeCommentBlock renders a doc or rationale annotation using the target
+// language's native comment syntax so packed snippets stay valid inside
+// language-fenced Markdown and XML code blocks.
+func writeCommentBlock(b *strings.Builder, lang domain.Language, label, text string) {
+	switch lang {
+	case domain.LangPython, domain.LangRuby, domain.LangRubyTemplate, domain.LangJinja:
+		b.WriteString("# ")
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(strings.ReplaceAll(text, "\n", "\n# "))
+		b.WriteByte('\n')
+	default:
+		b.WriteString("// ")
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(strings.ReplaceAll(text, "\n", "\n// "))
+		b.WriteByte('\n')
+	}
 }
 
 // isRedundantReceiverEdge reports whether an edge merely links a method back to

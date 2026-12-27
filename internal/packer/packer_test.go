@@ -285,6 +285,12 @@ func Fetch(key string) string {
 		if strings.Contains(s.Source, `"issue:"`) {
 			t.Errorf("compact mode should omit full body, got:\n%s", s.Source)
 		}
+		if !strings.Contains(s.Source, "// Doc: Fetch retrieves an issue by key.") {
+			t.Errorf("expected Go Tier 2 snippet to use '// Doc:' comment prefix, got:\n%s", s.Source)
+		}
+		if strings.Contains(s.Source, "# Doc:") {
+			t.Errorf("Go Tier 2 snippet must not use '# Doc:', got:\n%s", s.Source)
+		}
 	}
 	if len(res.Bundle.Skeletons) != 0 {
 		t.Errorf("expected 0 file skeletons in compact mode, got %d", len(res.Bundle.Skeletons))
