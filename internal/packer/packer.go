@@ -90,6 +90,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 
 	var dropped []DroppedItem
 	includedIDs := make(map[domain.ID]bool)
+	includedSyms := make(map[domain.ID]domain.Symbol)
 	touchedFilesOrder := make([]string, 0)
 	touchedFilesSeen := make(map[string]bool)
 
@@ -128,6 +129,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 			})
 			used += fullCost
 			includedIDs[sym.ID] = true
+			includedSyms[sym.ID] = sym
 			recordTouched(filePath)
 			continue
 		}
@@ -144,6 +146,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 			})
 			used += sigCost
 			includedIDs[sym.ID] = true
+			includedSyms[sym.ID] = sym
 			recordTouched(filePath)
 			continue
 		}
@@ -161,6 +164,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 			})
 			used += sigCost
 			includedIDs[sym.ID] = true
+			includedSyms[sym.ID] = sym
 			recordTouched(filePath)
 			continue
 		}
@@ -190,11 +194,17 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 		used += cost
 	}
 
-	// Retain only edges connecting symbols actually included in the bundle.
+	// Retain only edges connecting symbols actually included in the bundle,
+	// suppressing trivial method-to-receiver type_ref self-edges that are
+	// already implicit in the method's qualified name (e.g. pkg.Client.Poll -> pkg.Client).
 	for _, e := range req.Expanded.Edges {
-		if includedIDs[e.FromSymbolID] && includedIDs[e.ToSymbolID] {
-			bundle.Edges = append(bundle.Edges, e)
+		if !includedIDs[e.FromSymbolID] || !includedIDs[e.ToSymbolID] {
+			continue
 		}
+		if isRedundantReceiverEdge(includedSyms[e.FromSymbolID], includedSyms[e.ToSymbolID], e.Kind) {
+			continue
+		}
+		bundle.Edges = append(bundle.Edges, e)
 	}
 
 	bundle.TokenCount = used
@@ -236,4 +246,17 @@ func renderSignatureSnippet(sym domain.Symbol) string {
 	}
 	b.WriteString(sym.Signature)
 	return b.String()
+}
+
+// isRedundantReceiverEdge reports whether an edge merely links a method back to
+// its own owning receiver/class type, which is already conveyed by the method's
+// qualified name. Keeping the edge in SQLite still enables 1-hop graph expansion
+// across files while stripping it here avoids bloating the packed edge list.
+func isRedundantReceiverEdge(from, to domain.Symbol, kind domain.EdgeKind) bool {
+	if kind != domain.EdgeReferencesType || from.Kind != domain.SymbolMethod || to.QualifiedName == "" {
+		return false
+	}
+	return strings.HasPrefix(from.QualifiedName, to.QualifiedName+".") ||
+		strings.HasPrefix(from.QualifiedName, to.QualifiedName+"#") ||
+		strings.HasPrefix(from.QualifiedName, to.QualifiedName+"::")
 }

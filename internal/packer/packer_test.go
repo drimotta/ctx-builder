@@ -13,6 +13,7 @@ import (
 	"softwares.drimotta.dev/ctx-builder/internal/indexer"
 	"softwares.drimotta.dev/ctx-builder/internal/packer"
 	"softwares.drimotta.dev/ctx-builder/internal/parser"
+	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/golang"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/ruby"
 	"softwares.drimotta.dev/ctx-builder/internal/store"
 )
@@ -134,5 +135,96 @@ end
 		if !sawSig {
 			t.Fatalf("expected tight budget to either demote to TierSignature or drop overflow symbols")
 		}
+	}
+}
+
+func TestPackSuppressesRedundantMethodReceiverEdges(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+
+	src := `package tracker
+
+// Issue is a canonical issue record.
+type Issue struct {
+	Key string
+}
+
+// Client talks to a tracker API.
+type Client struct {
+	BaseURL string
+}
+
+// Fetch retrieves an issue by key.
+func (c *Client) Fetch(key string) Issue {
+	return c.decode(key)
+}
+
+func (c *Client) decode(key string) Issue {
+	return Issue{Key: key}
+}
+`
+	full := filepath.Join(repo, "tracker.go")
+	if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := parser.NewRegistry(golang.New())
+	st, err := store.OpenSQLite(":memory:", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	emb := embedder.NewHashEmbedder("test:16", 16)
+	if _, err := indexer.New(reg, st, emb).Index(ctx, indexer.Options{RepoRoot: repo}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := st.ListAllSymbols(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edges, err := st.ListAllEdges(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var nodes []graph.Node
+	symByID := make(map[domain.ID]store.SymbolRecord, len(all))
+	for i, r := range all {
+		symByID[r.Symbol.ID] = r
+		nodes = append(nodes, graph.Node{
+			Record: r,
+			Score:  float64(len(all)-i) / float64(len(all)),
+			Reason: "seed",
+		})
+	}
+
+	res, err := packer.Pack(ctx, st, packer.Request{
+		RepoRoot: repo,
+		Query:    "fetch tracker issue",
+		Expanded: graph.ExpandedGraph{Nodes: nodes, Edges: edges},
+		Budget:   4000,
+	})
+	if err != nil {
+		t.Fatalf("Pack() error: %v", err)
+	}
+
+	var hasTypeIssue, hasCallDecode bool
+	for _, e := range res.Bundle.Edges {
+		from := symByID[e.FromSymbolID].Symbol.QualifiedName
+		to := symByID[e.ToSymbolID].Symbol.QualifiedName
+		if e.Kind == domain.EdgeReferencesType && from == "tracker.Client.Fetch" && to == "tracker.Client" {
+			t.Errorf("redundant receiver edge should be suppressed: %s -> %s", from, to)
+		}
+		if e.Kind == domain.EdgeReferencesType && from == "tracker.Client.Fetch" && to == "tracker.Issue" {
+			hasTypeIssue = true
+		}
+		if e.Kind == domain.EdgeCalls && from == "tracker.Client.Fetch" && to == "tracker.Client.decode" {
+			hasCallDecode = true
+		}
+	}
+	if !hasTypeIssue || !hasCallDecode {
+		t.Errorf("expected non-receiver edges preserved (issue=%v decode=%v); edges=%+v", hasTypeIssue, hasCallDecode, res.Bundle.Edges)
 	}
 }
