@@ -149,3 +149,55 @@ func TestHybridRetrieverBoostsMentionedFilePath(t *testing.T) {
 		t.Fatalf("expected positive PathBoost, got %f", res.Candidates[0].PathBoost)
 	}
 }
+
+func TestHybridRetrieverDemotesTestFilesUnlessQueryMentionsTests(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	fTest, _ := domain.NewID()
+	sTest, _ := domain.NewID()
+	fProd, _ := domain.NewID()
+	sProd, _ := domain.NewID()
+
+	// Give identical vectors and comments to test and production files.
+	for _, item := range []struct {
+		fid, sid domain.ID
+		path, qn string
+	}{
+		{fTest, sTest, "internal/server/link_test.go", "server_test.TestCreateLink"},
+		{fProd, sProd, "internal/server/link.go", "server.Server.handleCreateLink"},
+	} {
+		err := st.ReplaceFile(ctx, store.FileReplacement{
+			File: domain.File{ID: item.fid, Path: item.path, Language: domain.LangGo, ContentHash: "h"},
+			Symbols: []domain.Symbol{{
+				ID: item.sid, FileID: item.fid, Kind: domain.SymbolFunction,
+				Name: item.qn, QualifiedName: item.qn, Signature: "func " + item.qn,
+				DocComment: "Creates a new streaming link for a song.",
+			}},
+			Vectors: map[domain.ID][]float32{item.sid: {1, 0, 0, 0}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ret := retriever.New(st, embedder.NewHashEmbedder("test:4", 4))
+	res, err := ret.Search(ctx, "add a new streaming link to a song", retriever.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Search() error: %v", err)
+	}
+	if len(res.Candidates) < 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(res.Candidates))
+	}
+	if res.Candidates[0].Record.FilePath != "internal/server/link.go" {
+		t.Fatalf("expected production file to outrank test file, got %q first", res.Candidates[0].Record.FilePath)
+	}
+	if res.Candidates[0].RRFScore <= res.Candidates[1].RRFScore {
+		t.Fatalf("expected strictly higher score for production file (%f) than test file (%f)",
+			res.Candidates[0].RRFScore, res.Candidates[1].RRFScore)
+	}
+}

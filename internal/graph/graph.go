@@ -35,7 +35,7 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Depth:         1,
-		MaxSeeds:      10,
+		MaxSeeds:      15,
 		MaxNodes:      40,
 		TypeRefWeight: 0.75,
 		CalleeWeight:  0.65,

@@ -74,6 +74,8 @@ func DefaultAppConfig() AppConfig {
 				"**/vendor/**",
 				"**/node_modules/**",
 				"**/target/**",
+				"**/dist/**",
+				"**/*_templ.go",
 			},
 		},
 		Repos: map[string]RepoRule{},

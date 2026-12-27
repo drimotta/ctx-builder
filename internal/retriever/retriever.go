@@ -34,20 +34,22 @@ type Options struct {
 	RRFK       float64
 	VecWeight  float64
 	FTSWeight  float64
-	PathBoost  float64
-	MaxResults int
+	PathBoost      float64
+	TestFileWeight float64
+	MaxResults     int
 }
 
 // DefaultOptions returns balanced hybrid retrieval defaults.
 func DefaultOptions() Options {
 	return Options{
-		TopKVector: 40,
-		TopKFTS:    40,
-		RRFK:       60.0,
-		VecWeight:  1.0,
-		FTSWeight:  1.0,
-		PathBoost:  0.015,
-		MaxResults: 30,
+		TopKVector:     40,
+		TopKFTS:        40,
+		RRFK:           60.0,
+		VecWeight:      1.0,
+		FTSWeight:      1.0,
+		PathBoost:      0.015,
+		TestFileWeight: 0.50,
+		MaxResults:     30,
 	}
 }
 
@@ -160,6 +162,7 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 		return Result{}, fmt.Errorf("load candidate symbols: %w", err)
 	}
 
+	queryMentionsTest := queryTargetsTests(rawQuery)
 	candidates := make([]Candidate, 0, len(records))
 	for _, rec := range records {
 		c := byID[rec.Symbol.ID]
@@ -174,6 +177,11 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 		if matchesAnyPathHint(rec.FilePath, hints.FilePaths) {
 			c.PathBoost = opts.PathBoost
 			score += opts.PathBoost
+		}
+		// Demote test files on feature/bug queries so production code paths
+		// occupy top seed slots unless the caller explicitly asked about tests.
+		if !queryMentionsTest && isTestFile(rec.FilePath) {
+			score *= opts.TestFileWeight
 		}
 		c.RRFScore = score
 		candidates = append(candidates, *c)
@@ -215,10 +223,32 @@ func fillDefaults(opts Options) Options {
 	if opts.PathBoost <= 0 {
 		opts.PathBoost = def.PathBoost
 	}
+	if opts.TestFileWeight <= 0 {
+		opts.TestFileWeight = def.TestFileWeight
+	}
 	if opts.MaxResults <= 0 {
 		opts.MaxResults = def.MaxResults
 	}
 	return opts
+}
+
+func queryTargetsTests(rawQuery string) bool {
+	low := strings.ToLower(rawQuery)
+	return strings.Contains(low, "test") || strings.Contains(low, "spec")
+}
+
+func isTestFile(filePath string) bool {
+	base := strings.ToLower(path.Base(filePath))
+	if strings.HasSuffix(base, "_test.go") ||
+		strings.HasSuffix(base, "_test.rb") ||
+		strings.HasSuffix(base, "_spec.rb") ||
+		strings.HasSuffix(base, "_test.rs") ||
+		strings.HasPrefix(base, "test_") ||
+		strings.Contains(base, ".test.") ||
+		strings.Contains(base, ".spec.") {
+		return true
+	}
+	return strings.HasPrefix(filePath, "test/") || strings.HasPrefix(filePath, "tests/") || strings.HasPrefix(filePath, "spec/")
 }
 
 func matchesAnyPathHint(filePath string, hints []string) bool {

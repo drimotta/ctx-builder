@@ -102,3 +102,39 @@ func keysOf(m map[string]parser.ParsedSymbol) []string {
 	}
 	return out
 }
+
+func TestTypeScriptPackExtractsFunctionsInsideIIFE(t *testing.T) {
+	src := `/** RepertorioLinks manages song streaming links in the browser. */
+(function (global, document) {
+  "use strict";
+
+  /** Adds a streaming link and triggers metadata refresh. */
+  function addLink(url) {
+    return submitLink(url);
+  }
+
+  function submitLink(url) {
+    return fetch(url);
+  }
+})(window, document);
+`
+	pack := typescript.New()
+	res, err := pack.Parse("cmd/repertorio/web/links.js", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse(IIFE) error: %v", err)
+	}
+
+	byName := make(map[string]parser.ParsedSymbol, len(res.Symbols))
+	for _, s := range res.Symbols {
+		byName[s.Symbol.QualifiedName] = s
+	}
+	if _, ok := byName["addLink"]; !ok {
+		t.Fatalf("expected addLink extracted from IIFE, got %v", keysOf(byName))
+	}
+	if _, ok := byName["submitLink"]; !ok {
+		t.Fatalf("expected submitLink extracted from IIFE, got %v", keysOf(byName))
+	}
+	if !strings.Contains(byName["addLink"].Symbol.DocComment, "triggers metadata refresh") {
+		t.Errorf("expected JSDoc on IIFE function addLink, got %q", byName["addLink"].Symbol.DocComment)
+	}
+}

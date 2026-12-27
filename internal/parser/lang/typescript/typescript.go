@@ -108,6 +108,13 @@ func walkDecls(
 			extractFunc(node, commentAnchor, src, className, parentIdx, domain.SymbolMethod, res, bodyRanges)
 		case "lexical_declaration", "variable_declaration":
 			extractArrowFunctions(node, commentAnchor, src, parentIdx, res, bodyRanges)
+		case "expression_statement":
+			// Browser scripts frequently wrap module internals inside an IIFE:
+			// `(function (global, document) { ... })(window, document);`.
+			// Descending into the IIFE body makes those functions and comments visible.
+			if iifeBody := findIIFEBody(node); iifeBody != nil {
+				walkDecls(iifeBody, src, className, parentIdx, res, bodyRanges)
+			}
 		}
 	}
 }
@@ -324,6 +331,46 @@ func walkAll(node *ts.Node, visit func(*ts.Node)) {
 	for i := uint(0); i < node.ChildCount(); i++ {
 		walkAll(node.Child(i), visit)
 	}
+}
+
+func findIIFEBody(exprStmt *ts.Node) *ts.Node {
+	if exprStmt == nil || exprStmt.ChildCount() == 0 {
+		return nil
+	}
+	var call *ts.Node
+	for i := uint(0); i < exprStmt.ChildCount(); i++ {
+		ch := exprStmt.Child(i)
+		if ch != nil && ch.Kind() == "call_expression" {
+			call = ch
+			break
+		}
+	}
+	if call == nil {
+		return nil
+	}
+	fn := call.ChildByFieldName("function")
+	for fn != nil && fn.Kind() == "parenthesized_expression" {
+		var inner *ts.Node
+		for i := uint(0); i < fn.ChildCount(); i++ {
+			ch := fn.Child(i)
+			if ch != nil && ch.IsNamed() {
+				inner = ch
+				break
+			}
+		}
+		fn = inner
+	}
+	if fn == nil {
+		return nil
+	}
+	if fn.Kind() != "function_expression" && fn.Kind() != "arrow_function" {
+		return nil
+	}
+	body := fn.ChildByFieldName("body")
+	if body != nil && body.Kind() == "statement_block" {
+		return body
+	}
+	return nil
 }
 
 func isTSComment(kind string) bool { return kind == "comment" }
