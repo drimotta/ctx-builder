@@ -111,6 +111,11 @@ func ExtractPrecedingComments(
 	nextStartRow := target.StartPosition().Row
 
 	for sib := target.PrevSibling(); sib != nil; sib = sib.PrevSibling() {
+		// Grammars such as tree-sitter-ruby emit unnamed newline/semicolon
+		// terminator tokens between sibling declarations and comments.
+		if !sib.IsNamed() {
+			continue
+		}
 		if !isComment(sib.Kind()) {
 			break
 		}
