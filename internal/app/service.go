@@ -18,12 +18,14 @@ import (
 	"softwares.drimotta.dev/ctx-builder/internal/indexer"
 	"softwares.drimotta.dev/ctx-builder/internal/packer"
 	"softwares.drimotta.dev/ctx-builder/internal/parser"
+	csspack "softwares.drimotta.dev/ctx-builder/internal/parser/lang/css"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/golang"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/jinja"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/python"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/ruby"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/rubytemplate"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/rust"
+	sqlpack "softwares.drimotta.dev/ctx-builder/internal/parser/lang/sql"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/templ"
 	"softwares.drimotta.dev/ctx-builder/internal/parser/lang/typescript"
 	"softwares.drimotta.dev/ctx-builder/internal/retriever"
@@ -51,7 +53,7 @@ type Service struct {
 
 // NewDefaultRegistry returns a parser Registry loaded with all built-in
 // language packs (Go, Ruby, Rust, TypeScript/JS/TSX, Python, Go Templ,
-// Ruby ERB/HAML/Slim, and Jinja2/Askama/Tera templates).
+// Ruby ERB/HAML/Slim, Jinja2/Askama/Tera templates, SQL DDL, and authored CSS).
 func NewDefaultRegistry() *parser.Registry {
 	return parser.NewRegistry(
 		golang.New(),
@@ -62,6 +64,8 @@ func NewDefaultRegistry() *parser.Registry {
 		templ.New(),
 		rubytemplate.New(),
 		jinja.New(),
+		sqlpack.New(),
+		csspack.New(),
 	)
 }
 

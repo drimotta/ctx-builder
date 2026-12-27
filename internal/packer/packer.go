@@ -264,6 +264,18 @@ func writeCommentBlock(b *strings.Builder, lang domain.Language, label, text str
 		b.WriteString(": ")
 		b.WriteString(strings.ReplaceAll(text, "\n", "\n# "))
 		b.WriteByte('\n')
+	case domain.LangSQL:
+		b.WriteString("-- ")
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(strings.ReplaceAll(text, "\n", "\n-- "))
+		b.WriteByte('\n')
+	case domain.LangCSS:
+		b.WriteString("/* ")
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(strings.ReplaceAll(text, "*/", "* /"))
+		b.WriteString(" */\n")
 	default:
 		b.WriteString("// ")
 		b.WriteString(label)

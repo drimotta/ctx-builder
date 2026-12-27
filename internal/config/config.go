@@ -76,6 +76,8 @@ func DefaultAppConfig() AppConfig {
 				"**/target/**",
 				"**/dist/**",
 				"**/*_templ.go",
+				"**/*.min.css",
+				"**/*.min.js",
 			},
 		},
 		Repos: map[string]RepoRule{},

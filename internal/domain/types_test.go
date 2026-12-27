@@ -17,6 +17,8 @@ func TestLanguageValidation(t *testing.T) {
 		domain.LangTempl,
 		domain.LangRubyTemplate,
 		domain.LangJinja,
+		domain.LangSQL,
+		domain.LangCSS,
 	}
 	for _, lang := range valid {
 		if !lang.IsValid() {

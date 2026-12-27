@@ -226,6 +226,10 @@ func fenceLangForPath(p string) string {
 		return "slim"
 	case ".jinja", ".jinja2", ".j2":
 		return "jinja"
+	case ".sql":
+		return "sql"
+	case ".css":
+		return "css"
 	default:
 		return ""
 	}
