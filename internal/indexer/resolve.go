@@ -350,7 +350,9 @@ func pickBest(cands []store.SymbolRecord, kind domain.EdgeKind, fromFile string,
 		if kind == domain.EdgeCalls && (c.Symbol.Kind == domain.SymbolFunction || c.Symbol.Kind == domain.SymbolMethod) {
 			score += 2
 		}
-		if score > bestScore {
+		if score > bestScore ||
+			(score == bestScore && (c.FilePath < best.FilePath ||
+				(c.FilePath == best.FilePath && c.Symbol.QualifiedName < best.Symbol.QualifiedName))) {
 			bestScore = score
 			best = c
 		}

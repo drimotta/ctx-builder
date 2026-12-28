@@ -233,3 +233,143 @@ func TestSQLiteEmbeddingCacheRoundTrip(t *testing.T) {
 		t.Fatalf("expected cache miss for different model, got ok=%v err=%v", ok, err)
 	}
 }
+
+func TestSearchFTSAndVectorTieBreakDeterministicallyAcrossInsertOrders(t *testing.T) {
+	ctx := context.Background()
+
+	seedStore := func(insertOrder []string) []string {
+		st, err := store.OpenSQLite(":memory:", 4)
+		if err != nil {
+			t.Fatalf("OpenSQLite error: %v", err)
+		}
+		defer st.Close()
+
+		idToPath := make(map[domain.ID]string)
+		for _, fp := range insertOrder {
+			fid := mustID(t)
+			sid := mustID(t)
+			idToPath[sid] = fp
+			if err := st.ReplaceFile(ctx, store.FileReplacement{
+				File: domain.File{
+					ID:          fid,
+					Path:        fp,
+					Language:    domain.LangGo,
+					ContentHash: "h-" + fp,
+				},
+				Symbols: []domain.Symbol{
+					{
+						ID:            sid,
+						FileID:        fid,
+						Kind:          domain.SymbolFunction,
+						Name:          "Sync",
+						QualifiedName: "pkg.Sync",
+						Signature:     "func Sync()",
+						DocComment:    "Synchronize catalog metadata.",
+						ASTHash:       "a-" + fp,
+						EmbedHash:     "e-" + fp,
+						TokenEstimate: 10,
+					},
+				},
+				Vectors: map[domain.ID][]float32{
+					sid: {1, 0, 0, 0},
+				},
+			}); err != nil {
+				t.Fatalf("ReplaceFile(%s) error: %v", fp, err)
+			}
+		}
+
+		ftsHits, err := st.SearchFTS(ctx, "Synchronize catalog metadata", 10)
+		if err != nil {
+			t.Fatalf("SearchFTS error: %v", err)
+		}
+		vecHits, err := st.SearchVector(ctx, []float32{1, 0, 0, 0}, 10)
+		if err != nil {
+			t.Fatalf("SearchVector error: %v", err)
+		}
+		var out []string
+		for _, h := range ftsHits {
+			out = append(out, "fts:"+idToPath[h.SymbolID])
+		}
+		for _, h := range vecHits {
+			out = append(out, "vec:"+idToPath[h.SymbolID])
+		}
+		return out
+	}
+
+	forward := seedStore([]string{"a/sync.go", "b/sync.go", "c/sync.go"})
+	reverse := seedStore([]string{"c/sync.go", "b/sync.go", "a/sync.go"})
+
+	if len(forward) != 6 || len(reverse) != 6 {
+		t.Fatalf("expected 6 combined hits, got %v vs %v", forward, reverse)
+	}
+	for i := range forward {
+		if forward[i] != reverse[i] {
+			t.Fatalf("tie-break order differed at %d: forward=%v reverse=%v", i, forward, reverse)
+		}
+	}
+}
+
+func TestSearchFTS_MatchesCamelCaseSubtokensAndLongNoisyStackTraces(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	f1, s1 := mustID(t), mustID(t)
+	f2, s2 := mustID(t), mustID(t)
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: f1, Path: "internal/app/service.go", Language: domain.LangGo, ContentHash: "h1"},
+		Symbols: []domain.Symbol{{
+			ID: s1, FileID: f1, Kind: domain.SymbolMethod,
+			Name: "runQueryPipeline", QualifiedName: "app.Service.runQueryPipeline",
+			Signature: "func (s *Service) runQueryPipeline(ctx context.Context)",
+			// Intentionally undocumented to verify index-side CamelCase sub-token matching.
+			ASTHash: "a1", EmbedHash: "e1",
+		}},
+		Vectors: map[domain.ID][]float32{s1: {1, 0, 0, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: f2, Path: "internal/store/sqlite.go", Language: domain.LangGo, ContentHash: "h2"},
+		Symbols: []domain.Symbol{{
+			ID: s2, FileID: f2, Kind: domain.SymbolMethod,
+			Name: "SearchFTS", QualifiedName: "store.SQLiteStore.SearchFTS",
+			Signature:  "func (s *SQLiteStore) SearchFTS(ctx context.Context, query string, limit int)",
+			DocComment: "Executes BM25 lexical search.",
+			ASTHash:    "a2", EmbedHash: "e2",
+		}},
+		Vectors: map[domain.ID][]float32{s2: {0, 1, 0, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Sub-tokens of an undocumented CamelCase symbol must match via FTS5.
+	camelHits, err := st.SearchFTS(ctx, "trace the query pipeline execution", 5)
+	if err != nil {
+		t.Fatalf("SearchFTS camel error: %v", err)
+	}
+	if len(camelHits) == 0 || camelHits[0].SymbolID != s1 {
+		t.Fatalf("expected undocumented runQueryPipeline to match sub-tokens, got %+v", camelHits)
+	}
+
+	// 2. Noisy Sentry payload with >45 leading metadata tokens must still match
+	// code identifiers appearing at the tail of the raw query.
+	noisy := `2026-12-27T14:22:09.884Z level=ERROR env=production service=worker-east-04
+	trace_id=9f8e7d6c5b4a3210fedcba9876543210 request_id=req_0193a8bc44107ef2
+	host=ip-10-42-18-99.ec2.internal container=sha256:aa11bb22cc33dd44ee55ff66
+	region=us-east-1 deployment=release-2026-12-27-rc4 customer_tier=enterprise
+	alert_rule=high_latency_incident pagerduty_id=PD-88412 cluster=prod-alpha-02
+	namespace=payments pod=api-77f99c-x92k retries=3 status=500
+	stack:
+	  internal/store/sqlite.go:644 in SearchFTS`
+	noisyHits, err := st.SearchFTS(ctx, noisy, 5)
+	if err != nil {
+		t.Fatalf("SearchFTS noisy error: %v", err)
+	}
+	if len(noisyHits) == 0 || noisyHits[0].SymbolID != s2 {
+		t.Fatalf("expected SearchFTS at tail of noisy trace to rank first, got %+v", noisyHits)
+	}
+}

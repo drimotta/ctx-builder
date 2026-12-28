@@ -324,12 +324,16 @@ func (s *SQLiteStore) ReplaceFile(ctx context.Context, repl FileReplacement) err
 			return fmt.Errorf("insert symbol %q: %w", sym.QualifiedName, err)
 		}
 
+		// Append CamelCase and snake_case sub-tokens to the FTS5 qualified_name
+		// column (without altering symbols.qualified_name) so lexical queries
+		// match undocumented multi-word identifiers like runQueryPipeline or
+		// TestCachedEmbedder... alongside exact identifier lookups.
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO symbols_fts(symbol_id, file_path, qualified_name, signature, doc_comment, rationale_comment)
 			 VALUES(?, ?, ?, ?, ?, ?)`,
 			sym.ID.String(),
 			repl.File.Path,
-			sym.QualifiedName,
+			expandFTSIdentifierText(sym.QualifiedName),
 			sym.Signature,
 			sym.DocComment,
 			sym.RationaleComment,
@@ -651,12 +655,14 @@ func (s *SQLiteStore) SearchFTS(ctx context.Context, query string, limit int) ([
 	}
 
 	// SQLite bm25() returns negative scores where more negative = better match;
-	// negating converts to higher-is-better relevance.
+	// negating converts to higher-is-better relevance. Secondary ordering on
+	// (file_path, qualified_name, symbol_id) keeps equal-score ties stable across
+	// re-indexes so offline eval replays stay deterministic.
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT symbol_id, -bm25(symbols_fts, 1.5, 3.0, 2.0, 2.5, 2.0) AS score
 		 FROM symbols_fts
 		 WHERE symbols_fts MATCH ?
-		 ORDER BY score DESC
+		 ORDER BY score DESC, file_path ASC, qualified_name ASC, symbol_id ASC
 		 LIMIT ?`,
 		ftsQuery, limit,
 	)
@@ -690,12 +696,16 @@ func (s *SQLiteStore) SearchVector(ctx context.Context, queryVec []float32, limi
 		return nil, fmt.Errorf("serialize query vector: %w", err)
 	}
 
+	// Join symbols and files for deterministic tie-breaking on equal cosine
+	// distances so vec0 rowid order never leaks into ranking or eval replays.
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT sv.symbol_id, v.distance
 		 FROM vec_symbols v
 		 JOIN symbol_vectors sv ON sv.rowid = v.rowid
+		 JOIN symbols s ON s.id = sv.symbol_id
+		 JOIN files f ON f.id = s.file_id
 		 WHERE v.embedding MATCH ? AND k = ?
-		 ORDER BY v.distance ASC`,
+		 ORDER BY v.distance ASC, f.path ASC, s.qualified_name ASC, sv.symbol_id ASC`,
 		blob, limit,
 	)
 	if err != nil {
@@ -826,40 +836,128 @@ func idPlaceholders(ids []domain.ID) (string, []any) {
 	return strings.Join(placeholders, ","), args
 }
 
+// expandFTSIdentifierText preserves qualifiedName verbatim for exact matches
+// and appends deduplicated lowercase CamelCase/snake_case sub-tokens so SQLite
+// FTS5 unicode61 can match natural-language terms against compound identifiers.
+func expandFTSIdentifierText(qualifiedName string) string {
+	rawTokens := strings.FieldsFunc(qualifiedName, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	})
+	seen := make(map[string]bool)
+	var extras []string
+	addExtra := func(tok string) {
+		low := strings.ToLower(strings.Trim(tok, "_"))
+		if len(low) < 2 || seen[low] {
+			return
+		}
+		seen[low] = true
+		extras = append(extras, low)
+	}
+	for _, tok := range rawTokens {
+		if strings.Contains(tok, "_") {
+			for _, part := range strings.Split(tok, "_") {
+				addExtra(part)
+			}
+		}
+		for _, part := range splitCamel(tok) {
+			addExtra(part)
+		}
+	}
+	if len(extras) == 0 {
+		return qualifiedName
+	}
+	return qualifiedName + " " + strings.Join(extras, " ")
+}
+
 // buildFTSQuery extracts alphanumeric/underscore tokens (plus CamelCase and
-// snake_case sub-tokens) into a safe quoted FTS5 OR query, skipping tiny
-// English stopwords so BM25 concentrates on domain and code identifiers.
+// snake_case sub-tokens) into a safe quoted FTS5 OR query without mutating raw.
+//
+// Scanning the entire raw input and prioritizing code-like tokens (CamelCase,
+// snake_case) ahead of general prose prevents noisy leading metadata (timestamps,
+// trace IDs, Slack chatter) from exhausting the FTS term cap before reaching
+// stack frames or symbol names at the tail of the query.
 func buildFTSQuery(raw string) string {
+	const maxFTSTerms = 64
+
+	var priority, prose []string
+	rawTokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	})
+	for _, tok := range rawTokens {
+		clean := strings.Trim(tok, "_")
+		if len(clean) < 2 || isNumericOrHexNoise(clean) {
+			continue
+		}
+		camelParts := splitCamel(clean)
+		hasSnake := strings.Contains(clean, "_")
+		if len(camelParts) > 1 || hasSnake {
+			priority = append(priority, clean)
+			if hasSnake {
+				for _, part := range strings.Split(clean, "_") {
+					if !isNumericOrHexNoise(part) {
+						priority = append(priority, part)
+					}
+				}
+			}
+			for _, part := range camelParts {
+				if !isNumericOrHexNoise(part) {
+					priority = append(priority, part)
+				}
+			}
+		} else {
+			prose = append(prose, clean)
+		}
+	}
+
 	seen := make(map[string]bool)
 	var terms []string
-
 	addTerm := func(tok string) {
+		if len(terms) >= maxFTSTerms {
+			return
+		}
 		low := strings.ToLower(strings.Trim(tok, "_"))
-		if len(low) < 2 || isFTSStopword(low) || seen[low] {
+		if len(low) < 2 || isFTSStopword(low) || isNumericOrHexNoise(low) || seen[low] {
 			return
 		}
 		seen[low] = true
 		terms = append(terms, `"`+strings.ReplaceAll(low, `"`, `""`)+`"`)
 	}
 
-	rawTokens := strings.FieldsFunc(raw, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
-	})
-	for _, tok := range rawTokens {
+	for _, tok := range priority {
 		addTerm(tok)
-		if strings.Contains(tok, "_") {
-			for _, part := range strings.Split(tok, "_") {
-				addTerm(part)
-			}
-		}
-		for _, part := range splitCamel(tok) {
-			addTerm(part)
-		}
-		if len(terms) >= 36 {
-			break
-		}
+	}
+	for _, tok := range prose {
+		addTerm(tok)
 	}
 	return strings.Join(terms, " OR ")
+}
+
+// isNumericOrHexNoise identifies pure numbers (timestamps, line numbers, ports)
+// and long hexadecimal hashes (trace IDs, SHA digests) that waste FTS5 OR slots.
+func isNumericOrHexNoise(tok string) bool {
+	if tok == "" {
+		return true
+	}
+	allDigits := true
+	allHex := true
+	hasDigit := false
+	for _, r := range tok {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+		} else {
+			hasDigit = true
+		}
+		isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+		if !isHex {
+			allHex = false
+		}
+	}
+	if allDigits {
+		return true
+	}
+	// Long mixed hex strings (>=8 chars containing at least one digit) are almost
+	// always trace IDs, UUID segments, or SHA digests rather than code words.
+	return len(tok) >= 8 && allHex && hasDigit
 }
 
 func splitCamel(s string) []string {

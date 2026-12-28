@@ -193,3 +193,98 @@ templ IconRefresh() {
 		t.Errorf("expected unambiguous JS call loadDetails -> api in shell.js; resolved=%+v", resolved)
 	}
 }
+
+func TestResolveEdgesPickBestTieBreakIsDeterministic(t *testing.T) {
+	ctx := context.Background()
+
+	runWithOrder := func(insertOrder []string) string {
+		st, err := store.OpenSQLite(":memory:", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		idFor := func() domain.ID {
+			id, err := domain.NewID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+
+		// Two files in different directories export identically named helper methods
+		// that tie on import/kind heuristics when called via qualified suffix.
+		for _, fp := range insertOrder {
+			fid := idFor()
+			sid := idFor()
+			if err := st.ReplaceFile(ctx, store.FileReplacement{
+				File: domain.File{ID: fid, Path: fp, Language: domain.LangRuby, ContentHash: "h-" + fp},
+				Symbols: []domain.Symbol{
+					{
+						ID:            sid,
+						FileID:        fid,
+						Kind:          domain.SymbolMethod,
+						Name:          "run",
+						QualifiedName: "Worker#run",
+						Signature:     "def run",
+						ASTHash:       "a",
+						EmbedHash:     "e",
+					},
+				},
+				Vectors: map[domain.ID][]float32{sid: {1, 0, 0, 0}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		callerFileID := idFor()
+		callerSymID := idFor()
+		edgeID := idFor()
+		if err := st.ReplaceFile(ctx, store.FileReplacement{
+			File: domain.File{ID: callerFileID, Path: "app/main.rb", Language: domain.LangRuby, ContentHash: "main"},
+			Symbols: []domain.Symbol{
+				{
+					ID:            callerSymID,
+					FileID:        callerFileID,
+					Kind:          domain.SymbolMethod,
+					Name:          "start",
+					QualifiedName: "Main#start",
+					Signature:     "def start",
+					ASTHash:       "am",
+					EmbedHash:     "em",
+				},
+			},
+			Edges: []domain.Edge{
+				{
+					ID:           edgeID,
+					FromSymbolID: callerSymID,
+					ToName:       "Worker#run",
+					Kind:         domain.EdgeCalls,
+					Confidence:   1.0,
+				},
+			},
+			Vectors: map[domain.ID][]float32{callerSymID: {0, 1, 0, 0}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := indexer.ResolveEdges(ctx, st); err != nil {
+			t.Fatalf("ResolveEdges error: %v", err)
+		}
+		edges, err := st.ListEdgesFrom(ctx, []domain.ID{callerSymID})
+		if err != nil || len(edges) != 1 || edges[0].ToSymbolID.IsZero() {
+			t.Fatalf("expected resolved edge, got %+v err=%v", edges, err)
+		}
+		recs, err := st.GetSymbolsByIDs(ctx, []domain.ID{edges[0].ToSymbolID})
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("GetSymbolsByIDs error: %v", err)
+		}
+		return recs[0].FilePath
+	}
+
+	gotA := runWithOrder([]string{"app/alpha/worker.rb", "app/zeta/worker.rb"})
+	gotB := runWithOrder([]string{"app/zeta/worker.rb", "app/alpha/worker.rb"})
+	if gotA != "app/alpha/worker.rb" || gotB != "app/alpha/worker.rb" {
+		t.Fatalf("expected deterministic tie-break to app/alpha/worker.rb, got forward=%q reverse=%q", gotA, gotB)
+	}
+}
