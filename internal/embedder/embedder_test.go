@@ -230,3 +230,35 @@ func TestCachedEmbedderServesHitsWithoutCallingInnerProvider(t *testing.T) {
 		t.Fatalf("cached vector mismatch: got %+v vs %+v", v2[0], v1[2])
 	}
 }
+
+func TestFailOnMissEmbedderServesCachedVectorsAndErrorsOnMiss(t *testing.T) {
+	ctx := context.Background()
+	cache, err := store.OpenEmbeddingCache(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+
+	// Seed the cache with a real (hash) embedder.
+	recorder := embedder.NewCached(embedder.NewHashEmbedder("ollama:nomic-embed-text:8", 8), cache)
+	want, err := recorder.Embed(ctx, []string{"known symbol", "known query"})
+	if err != nil {
+		t.Fatalf("record Embed() error: %v", err)
+	}
+
+	// Replay with FailOnMissEmbedder: hits succeed offline, misses fail loudly.
+	replayer := embedder.NewCached(embedder.NewFailOnMiss("ollama:nomic-embed-text:8", 8), cache)
+	got, err := replayer.Embed(ctx, []string{"known query", "known symbol"})
+	if err != nil {
+		t.Fatalf("expected cache hit during replay, got error: %v", err)
+	}
+	if len(got) != 2 || got[0][0] != want[1][0] || got[1][0] != want[0][0] {
+		t.Fatalf("replayed vectors mismatch: got %+v want reversed %+v", got, want)
+	}
+
+	if _, err := replayer.Embed(ctx, []string{"known symbol", "uncached drift text"}); err == nil {
+		t.Fatal("expected FailOnMissEmbedder to error on uncached text")
+	} else if !strings.Contains(err.Error(), "cache miss") {
+		t.Fatalf("expected descriptive cache miss error, got: %v", err)
+	}
+}
