@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|py|templ|erb|haml|slim|jinja|jinja2|j2|sql|css)\b`)
+	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|mjs|cjs|py|templ|erb|haml|slim|jinja|jinja2|j2|sql|css|vue|c|h|m)\b`)
 	identPattern    = regexp.MustCompile(`\b(?:[A-Z][A-Za-z0-9]*(?:(?:::|\.)[A-Za-z0-9_]+)*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*)\b`)
 )
 
@@ -38,6 +38,7 @@ type Options struct {
 	PathBoost      float64
 	IdentBoost     float64
 	TestFileWeight float64
+	CSSWeight      float64
 	MaxResults     int
 }
 
@@ -54,6 +55,7 @@ func DefaultOptions() Options {
 		PathBoost:      0.025,
 		IdentBoost:     0.025,
 		TestFileWeight: 0.25,
+		CSSWeight:      0.45,
 		MaxResults:     30,
 	}
 }
@@ -169,6 +171,7 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 	}
 
 	queryMentionsTest := QueryTargetsTests(rawQuery)
+	queryMentionsStyle := QueryTargetsStyling(rawQuery)
 	candidates := make([]Candidate, 0, len(records))
 	for _, rec := range records {
 		c := byID[rec.Symbol.ID]
@@ -188,10 +191,15 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 			c.IdentBoost = opts.IdentBoost
 			score += opts.IdentBoost
 		}
-		// Demote test files on feature/bug queries so production code paths
-		// occupy top seed slots unless the caller explicitly asked about tests.
-		if !queryMentionsTest && domain.IsTestFilePath(rec.FilePath) {
+		// Demote test files and inline test modules (such as Rust `tests::*`)
+		// on feature/bug queries so production code occupies top seed slots.
+		if !queryMentionsTest && domain.IsTestSymbol(rec.FilePath, rec.Symbol.QualifiedName) {
 			score *= opts.TestFileWeight
+		}
+		// Lightly demote CSS rules on behavioral/logic queries so selector names
+		// like `.modal` or `button` do not outrank executable component/service code.
+		if !queryMentionsStyle && rec.Language == domain.LangCSS {
+			score *= opts.CSSWeight
 		}
 		c.RRFScore = score
 		candidates = append(candidates, *c)
@@ -239,10 +247,31 @@ func fillDefaults(opts Options) Options {
 	if opts.TestFileWeight <= 0 {
 		opts.TestFileWeight = def.TestFileWeight
 	}
+	if opts.CSSWeight <= 0 {
+		opts.CSSWeight = def.CSSWeight
+	}
 	if opts.MaxResults <= 0 {
 		opts.MaxResults = def.MaxResults
 	}
 	return opts
+}
+
+// QueryTargetsStyling reports whether rawQuery explicitly targets CSS, styling,
+// theming, or visual layout rules.
+func QueryTargetsStyling(rawQuery string) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(rawQuery), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, tok := range tokens {
+		switch tok {
+		case "css", "style", "styles", "stylesheet", "stylesheets", "theme", "theming",
+			"color", "colors", "colour", "font", "fonts", "margin", "padding", "spacing",
+			"flex", "flexbox", "grid", "responsive", "dark", "keyframes", "animation",
+			"hover", "layout", "tokens", "minified", "vendored", "fontawesome":
+			return true
+		}
+	}
+	return false
 }
 
 // QueryTargetsTests reports whether rawQuery explicitly asks about automated

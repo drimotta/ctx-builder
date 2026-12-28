@@ -26,7 +26,13 @@ type Request struct {
 	Budget    int
 	// Compact restricts output to symbol map, dependency edges, and Tier 2
 	// signatures + doc/rationale comments, skipping Tier 1 bodies and Tier 3 skeletons.
-	Compact   bool
+	Compact bool
+	// ReadFile optionally overrides reading raw source bytes for a bundle's
+	// relative file path (used by federated multi-repo packing).
+	ReadFile func(relPath string) []byte
+	// LoadSkeleton optionally overrides loading a file's AST skeleton (used by
+	// federated multi-repo packing where each repo owns a separate Store).
+	LoadSkeleton func(ctx context.Context, relPath string) (domain.FileSkeleton, bool, error)
 }
 
 // DroppedItem explains why a candidate symbol was omitted during packing.
@@ -48,6 +54,11 @@ const (
 	// consuming the entire Tier 1 budget when individual methods + file skeletons
 	// convey the relevant implementation far more densely.
 	largeContainerTokenThreshold = 350
+	// topSeedClassSoftCap lets high-ranked hop-0 class seeds (such as Ruby/Hanami
+	// operation or service classes whose doc comment lives on the class itself)
+	// pack into Tier 1 as long as they stay reasonably compact and leave room
+	// for collaborators.
+	topSeedClassSoftCap = 1200
 )
 
 // Pack greedily packs ranked graph nodes into a ContextBundle strictly respecting
@@ -80,10 +91,11 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 		if b, ok := fileCache[relPath]; ok {
 			return b
 		}
-		data, err := os.ReadFile(filepath.Join(req.RepoRoot, filepath.FromSlash(relPath)))
-		if err != nil {
-			fileCache[relPath] = nil
-			return nil
+		var data []byte
+		if req.ReadFile != nil {
+			data = req.ReadFile(relPath)
+		} else {
+			data, _ = os.ReadFile(filepath.Join(req.RepoRoot, filepath.FromSlash(relPath)))
 		}
 		fileCache[relPath] = data
 		return data
@@ -110,7 +122,7 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 		}
 	}
 
-	for _, node := range req.Expanded.Nodes {
+	for idx, node := range req.Expanded.Nodes {
 		sym := node.Record.Symbol
 		filePath := node.Record.FilePath
 		if includedIDs[sym.ID] {
@@ -123,8 +135,9 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 		sigSnippet := renderSignatureSnippet(sym, node.Record.Language)
 		sigCost := parser.EstimateTokens(sigSnippet) + 10
 
-		isLargeContainer := (sym.Kind == domain.SymbolClass || sym.Kind == domain.SymbolModule) &&
-			fullCost > largeContainerTokenThreshold
+		isTopSeedClass := sym.Kind == domain.SymbolClass && node.Hop == 0 && idx < 5 && fullCost <= topSeedClassSoftCap
+		isLargeContainer := (sym.Kind == domain.SymbolModule && fullCost > largeContainerTokenThreshold) ||
+			(sym.Kind == domain.SymbolClass && fullCost > largeContainerTokenThreshold && !isTopSeedClass)
 
 		// Prefer Tier 1 for top seeds and high-value non-container symbols within Tier 1 cap.
 		if !req.Compact && !isLargeContainer && used+fullCost <= tier1Cap && used+fullCost <= budget {
@@ -189,7 +202,16 @@ func Pack(ctx context.Context, st store.Store, req Request) (Result, error) {
 	// Tier 3: Pack condensed AST skeletons for files touched by Tier 1/2 symbols.
 	if !req.Compact {
 		for _, fp := range touchedFilesOrder {
-			skel, ok, err := st.GetFileSkeleton(ctx, fp)
+			var (
+				skel domain.FileSkeleton
+				ok   bool
+				err  error
+			)
+			if req.LoadSkeleton != nil {
+				skel, ok, err = req.LoadSkeleton(ctx, fp)
+			} else {
+				skel, ok, err = st.GetFileSkeleton(ctx, fp)
+			}
 			if err != nil {
 				return Result{}, fmt.Errorf("load skeleton for %q: %w", fp, err)
 			}

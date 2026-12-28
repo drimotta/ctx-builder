@@ -296,3 +296,67 @@ func Fetch(key string) string {
 		t.Errorf("expected 0 file skeletons in compact mode, got %d", len(res.Bundle.Skeletons))
 	}
 }
+
+func TestPackPromotesTopSeedOperationClassIntoTier1WhenUnderSoftCap(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+
+	// Build a realistic ~550-token Ruby operation class (>350 largeContainerTokenThreshold,
+	// <=1100 soft cap) whose doc comment is on the class itself, not #call.
+	var bodyLines strings.Builder
+	bodyLines.WriteString("# Builds and numbers a DPS for the agent to sign and attaches it to a payment.\n")
+	bodyLines.WriteString("class CreateFiscalStatement\n")
+	bodyLines.WriteString("  def call(user_id:, params:)\n")
+	for i := 0; i < 45; i++ {
+		bodyLines.WriteString("    step_result = validate_field_value(params, :amount, :competence, :payer)\n")
+	}
+	bodyLines.WriteString("    step_result\n")
+	bodyLines.WriteString("  end\n")
+	bodyLines.WriteString("end\n")
+	src := bodyLines.String()
+
+	if err := os.WriteFile(filepath.Join(repo, "create.rb"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := parser.NewRegistry(ruby.New())
+	st, err := store.OpenSQLite(":memory:", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	emb := embedder.NewHashEmbedder("test:16", 16)
+	if _, err := indexer.New(reg, st, emb).Index(ctx, indexer.Options{RepoRoot: repo}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := st.ListAllSymbols(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var classRec store.SymbolRecord
+	for _, r := range all {
+		if r.Symbol.Kind == domain.SymbolClass {
+			classRec = r
+		}
+	}
+	if classRec.Symbol.ID.IsZero() {
+		t.Fatal("failed to locate Ruby class symbol")
+	}
+
+	res, err := packer.Pack(ctx, st, packer.Request{
+		RepoRoot: repo,
+		Query:    "build and number a DPS for signing",
+		Expanded: graph.ExpandedGraph{
+			Nodes: []graph.Node{{Record: classRec, Score: 0.95, Hop: 0, Reason: "seed"}},
+		},
+		Budget: 4000,
+	})
+	if err != nil {
+		t.Fatalf("Pack() error: %v", err)
+	}
+	if len(res.Bundle.Symbols) != 1 || res.Bundle.Symbols[0].Tier != domain.TierFull {
+		t.Fatalf("expected top-ranked class seed (~550 tokens) to pack as TierFull, got %+v", res.Bundle.Symbols)
+	}
+}

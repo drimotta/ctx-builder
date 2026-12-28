@@ -145,15 +145,49 @@ func ExtractPrecedingComments(
 	// groups[0] is closest to the declaration; if a second contiguous block sits one
 	// blank line above it (common when pairing a rationale block with a doc block),
 	// keep the closest block as doc and the preceding block as rationale.
-	doc = strings.Join(groups[0], "\n")
+	doc = StripBoilerplateComments(strings.Join(groups[0], "\n"))
 	if len(groups) > 1 {
 		var older []string
 		for i := len(groups) - 1; i >= 1; i-- {
-			older = append(older, strings.Join(groups[i], "\n"))
+			cleaned := StripBoilerplateComments(strings.Join(groups[i], "\n"))
+			if cleaned != "" {
+				older = append(older, cleaned)
+			}
 		}
 		rationale = strings.Join(older, "\n")
 	}
 	return doc, rationale
+}
+
+// StripBoilerplateComments removes file-header license and compiler pragma lines
+// (such as SPDX-License-Identifier or Ruby frozen_string_literal) that otherwise
+// leak into top-of-file module or class doc comments and add noise to embeddings.
+func StripBoilerplateComments(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	var kept []string
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		low := strings.ToLower(trimmed)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(low, "spdx-license-identifier:") ||
+			strings.HasPrefix(low, "frozen_string_literal:") ||
+			strings.HasPrefix(low, "coding:") ||
+			strings.HasPrefix(low, "-*- coding:") ||
+			strings.HasPrefix(low, "eslint-disable") ||
+			strings.HasPrefix(low, "@ts-nocheck") ||
+			strings.HasPrefix(low, "@ts-ignore") ||
+			strings.HasPrefix(low, "rubocop:") ||
+			strings.HasPrefix(low, "code generated ") ||
+			strings.HasPrefix(low, "do not edit") {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // ExtractLeadingBodyComments captures leading rationale comments placed at the top

@@ -20,13 +20,15 @@ const (
 	LangJinja        Language = "jinja"
 	LangSQL          Language = "sql"
 	LangCSS          Language = "css"
+	LangVue          Language = "vue"
+	LangC            Language = "c"
 )
 
 // IsValid reports whether l is one of the supported languages.
 func (l Language) IsValid() bool {
 	switch l {
 	case LangGo, LangRuby, LangRust, LangTypeScript, LangPython,
-		LangTempl, LangRubyTemplate, LangJinja, LangSQL, LangCSS:
+		LangTempl, LangRubyTemplate, LangJinja, LangSQL, LangCSS, LangVue, LangC:
 		return true
 	default:
 		return false
@@ -66,16 +68,49 @@ const (
 	EdgeReferencesType EdgeKind = "references_type"
 	EdgeImports        EdgeKind = "imports"
 	EdgeImplements     EdgeKind = "implements"
+	EdgeContract       EdgeKind = "contract"
 )
 
 // IsValid reports whether k is a recognized dependency edge kind.
 func (k EdgeKind) IsValid() bool {
 	switch k {
-	case EdgeCalls, EdgeReferencesType, EdgeImports, EdgeImplements:
+	case EdgeCalls, EdgeReferencesType, EdgeImports, EdgeImplements, EdgeContract:
 		return true
 	default:
 		return false
 	}
+}
+
+// ContractProtocol identifies the cross-boundary integration mechanism connecting
+// symbols across languages or repositories (HTTP routes, C/FFI ABI symbols,
+// CLI subprocess binaries, or dependency-injection container keys).
+type ContractProtocol string
+
+const (
+	ContractHTTP ContractProtocol = "http"
+	ContractFFI  ContractProtocol = "ffi"
+	ContractCLI  ContractProtocol = "cli"
+	ContractDI   ContractProtocol = "di"
+)
+
+// ContractDirection indicates whether a symbol exposes (provides) or invokes
+// (consumes) a cross-boundary contract key.
+type ContractDirection string
+
+const (
+	ContractProvides ContractDirection = "provides"
+	ContractConsumes ContractDirection = "consumes"
+)
+
+// Contract records a normalized boundary contract (provider or consumer) attached
+// to an indexed symbol so federated graph expansion can link callers to the
+// owning library or service across language and repository borders.
+type Contract struct {
+	ID        ID
+	SymbolID  ID
+	Direction ContractDirection
+	Protocol  ContractProtocol
+	Key       string
 }
 
 // Tier defines how richly a selected symbol is rendered inside a token-budgeted bundle.
@@ -177,23 +212,47 @@ type FileSkeleton struct {
 }
 
 // IsTestFilePath reports whether a repo-relative POSIX file path belongs to an
-// automated test or spec file across supported language conventions.
+// automated test, spec, E2E suite, or test-helper crate across supported
+// language and multi-repo workspace conventions.
 // Sharing this pure predicate in domain keeps retrieval demotion and AST graph
 // expansion consistent without coupling internal packages together.
 func IsTestFilePath(filePath string) bool {
-	base := strings.ToLower(path.Base(filePath))
+	norm := strings.ToLower(strings.TrimPrefix(filePath, "./"))
+	base := path.Base(norm)
 	if strings.HasSuffix(base, "_test.go") ||
 		strings.HasSuffix(base, "_test.rb") ||
 		strings.HasSuffix(base, "_spec.rb") ||
 		strings.HasSuffix(base, "_test.rs") ||
+		strings.HasSuffix(base, "_test.c") ||
 		strings.HasPrefix(base, "test_") ||
 		strings.Contains(base, ".test.") ||
 		strings.Contains(base, ".spec.") {
 		return true
 	}
-	return strings.HasPrefix(filePath, "test/") ||
-		strings.HasPrefix(filePath, "tests/") ||
-		strings.HasPrefix(filePath, "spec/")
+	for _, seg := range strings.Split(norm, "/") {
+		switch seg {
+		case "test", "tests", "spec", "specs", "e2e", "__tests__":
+			return true
+		}
+		if strings.HasSuffix(seg, "-testkit") || strings.HasSuffix(seg, "_testkit") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTestSymbol reports whether a symbol belongs to automated test code either
+// by its file path or by an inline test module scope (such as Rust's
+// `#[cfg(test)] mod tests` emitting `tests::*` inside production `.rs` files).
+func IsTestSymbol(filePath, qualifiedName string) bool {
+	if IsTestFilePath(filePath) {
+		return true
+	}
+	qn := strings.ToLower(qualifiedName)
+	return strings.HasPrefix(qn, "tests::") ||
+		strings.HasPrefix(qn, "test::") ||
+		strings.Contains(qn, "::tests::") ||
+		strings.Contains(qn, "::test::")
 }
 
 // ContextBundle is the token-budgeted output artifact produced for a coding harness.

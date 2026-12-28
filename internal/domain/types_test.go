@@ -19,6 +19,8 @@ func TestLanguageValidation(t *testing.T) {
 		domain.LangJinja,
 		domain.LangSQL,
 		domain.LangCSS,
+		domain.LangVue,
+		domain.LangC,
 	}
 	for _, lang := range valid {
 		if !lang.IsValid() {
@@ -114,5 +116,46 @@ func TestSymbolEmbeddingTextFallsBackForUndocumentedSymbols(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("undocumented EmbeddingText() missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestIsTestFilePathAndIsTestSymbol(t *testing.T) {
+	testPaths := []string{
+		"internal/foo/bar_test.go",
+		"nfse/tests/connector.rs",
+		"nfse-ffi/tests/capi.rs",
+		"cascalho-server/spec/requests/payments_spec.rb",
+		"cascalho-web/e2e/login.spec.js",
+		"e2e/checkout.js",
+		"nfse-testkit/src/lib.rs",
+		"sub/foo_testkit/helper.rs",
+		"cascalho-server/test/lib/nfse_test.rb",
+	}
+	for _, p := range testPaths {
+		if !domain.IsTestFilePath(p) {
+			t.Errorf("expected IsTestFilePath(%q) = true", p)
+		}
+	}
+
+	prodPaths := []string{
+		"nfse/src/dps.rs",
+		"cascalho-server/app/operations/invoices/create.rb",
+		"libinvoice/render.go",
+		"src/lib/issuing.js",
+	}
+	for _, p := range prodPaths {
+		if domain.IsTestFilePath(p) {
+			t.Errorf("expected IsTestFilePath(%q) = false", p)
+		}
+	}
+
+	if !domain.IsTestSymbol("nfse/src/dps.rs", "tests::explicit_numbers_must_fit_the_schema") {
+		t.Error("expected Rust inline tests:: symbol to be classified as test symbol")
+	}
+	if !domain.IsTestSymbol("nfse/src/connector.rs", "connector::tests::gzip_round_trip") {
+		t.Error("expected nested Rust ::tests:: symbol to be classified as test symbol")
+	}
+	if domain.IsTestSymbol("nfse/src/dps.rs", "build_dps") {
+		t.Error("expected production Rust symbol build_dps to not be classified as test symbol")
 	}
 }

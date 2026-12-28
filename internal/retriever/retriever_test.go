@@ -273,3 +273,77 @@ func TestHybridRetrieverBoostsMentionedIdentifierWithinSameFile(t *testing.T) {
 		t.Fatalf("expected positive IdentBoost, got %f", res.Candidates[0].IdentBoost)
 	}
 }
+
+func TestHybridRetrieverDemotesCSSOnNonStylingQueriesAndInlineRustTests(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	fCSS, sCSS := domain.ID("01900000-0000-7000-8000-000000000001"), domain.ID("01900000-0000-7000-8000-000000000002")
+	fJS, sJS := domain.ID("01900000-0000-7000-8000-000000000003"), domain.ID("01900000-0000-7000-8000-000000000004")
+	fRS, sRSProd, sRSTest := domain.ID("01900000-0000-7000-8000-000000000005"), domain.ID("01900000-0000-7000-8000-000000000006"), domain.ID("01900000-0000-7000-8000-000000000007")
+
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: fCSS, Path: "src/styles/modal.css", Language: domain.LangCSS, ContentHash: "c"},
+		Symbols: []domain.Symbol{{
+			ID: sCSS, FileID: fCSS, Kind: domain.SymbolStruct,
+			Name: ".modal", QualifiedName: ".modal", Signature: ".modal",
+			DocComment: "Preview modal dialog for submitting a signed statement.",
+		}},
+		Vectors: map[domain.ID][]float32{sCSS: {1, 0, 0, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: fJS, Path: "src/lib/issuing.js", Language: domain.LangTypeScript, ContentHash: "j"},
+		Symbols: []domain.Symbol{{
+			ID: sJS, FileID: fJS, Kind: domain.SymbolFunction,
+			Name: "issue", QualifiedName: "issue", Signature: "export async function issue()",
+			DocComment: "Preview modal dialog for submitting a signed statement.",
+		}},
+		Vectors: map[domain.ID][]float32{sJS: {1, 0, 0, 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: fRS, Path: "nfse/src/dps.rs", Language: domain.LangRust, ContentHash: "r"},
+		Symbols: []domain.Symbol{
+			{
+				ID: sRSTest, FileID: fRS, Kind: domain.SymbolMethod,
+				Name: "signs_dps", QualifiedName: "tests::signs_dps", Signature: "fn signs_dps()",
+				DocComment: "Signs the DPS document with RSA key.",
+			},
+			{
+				ID: sRSProd, FileID: fRS, Kind: domain.SymbolFunction,
+				Name: "sign_dps", QualifiedName: "sign_dps", Signature: "pub fn sign_dps()",
+				DocComment: "Signs the DPS document with RSA key.",
+			},
+		},
+		Vectors: map[domain.ID][]float32{
+			sRSTest: {0, 1, 0, 0},
+			sRSProd: {0, 1, 0, 0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ret := retriever.New(st, embedder.NewHashEmbedder("test:4", 4))
+	res, err := ret.Search(ctx, "how does clicking preview open the modal and submit the signed statement?", retriever.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Candidates) < 2 || res.Candidates[0].Record.FilePath != "src/lib/issuing.js" {
+		t.Fatalf("expected JS logic to outrank CSS rule on non-styling query, got %+v", res.Candidates)
+	}
+
+	rsRes, err := ret.Search(ctx, "signs the DPS document with RSA key", retriever.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rsRes.Candidates) < 2 || rsRes.Candidates[0].Record.Symbol.QualifiedName != "sign_dps" {
+		t.Fatalf("expected production sign_dps to outrank inline Rust tests::signs_dps, got %+v", rsRes.Candidates)
+	}
+}

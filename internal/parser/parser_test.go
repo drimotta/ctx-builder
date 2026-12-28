@@ -67,6 +67,7 @@ func TestWalkRepoRespectsGitignoreExtraIgnoreAndSupportedExtensions(t *testing.T
 
 	mustWrite(".gitignore", "ignored_dir/\n*.gen.go\n!keep.gen.go\n")
 	mustWrite(".git/HEAD", "ref: refs/heads/main\n")
+	mustWrite(".stubs/libnfse/stub.go", "package stub\n")
 	mustWrite("cmd/app/main.go", "package main\n")
 	mustWrite("app/models/song.rb", "class Song; end\n")
 	mustWrite("ignored_dir/skip.go", "package skip\n")
@@ -103,5 +104,16 @@ func TestWalkRepoRespectsGitignoreExtraIgnoreAndSupportedExtensions(t *testing.T
 		if gotPaths[p] != lang {
 			t.Errorf("path %q: got lang %q, want %q", p, gotPaths[p], lang)
 		}
+	}
+}
+
+func TestStripBoilerplateCommentsRemovesSPDXAndPragmas(t *testing.T) {
+	got := parser.StripBoilerplateComments("SPDX-License-Identifier: AGPL-3.0-only\nfrozen_string_literal: true\nBuilds and signs a DPS.")
+	if got != "Builds and signs a DPS." {
+		t.Fatalf("StripBoilerplateComments() = %q, want %q", got, "Builds and signs a DPS.")
+	}
+	onlyBoilerplate := parser.StripBoilerplateComments("SPDX-License-Identifier: GPL-3.0-only\nfrozen_string_literal: true")
+	if onlyBoilerplate != "" {
+		t.Fatalf("expected empty string for boilerplate-only comments, got %q", onlyBoilerplate)
 	}
 }

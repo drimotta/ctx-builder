@@ -77,7 +77,10 @@ func walkDir(absRoot, relDir string, inherited []ignoreRule, registry *Registry,
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == ".git" {
+		isDir := entry.IsDir()
+		// Skip hidden dot-directories (.git, .stubs, .venv, .cache, etc.) so
+		// tool metadata and stub directories never pollute repository indexes.
+		if isDir && strings.HasPrefix(name, ".") {
 			continue
 		}
 
@@ -86,7 +89,6 @@ func walkDir(absRoot, relDir string, inherited []ignoreRule, registry *Registry,
 			relPath = relDir + "/" + name
 		}
 
-		isDir := entry.IsDir()
 		if entry.Type()&fs.ModeSymlink != 0 {
 			// Skip symlinks to prevent directory cycles and out-of-repo traversal.
 			continue
