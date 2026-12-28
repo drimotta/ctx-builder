@@ -400,5 +400,51 @@ CREATE INDEX idx_songs_title ON songs(title);
 `,
 			},
 		},
+		{
+			lang: domain.LangVue,
+			files: map[string]string{
+				"src/lib/issuing.js": `export async function issue(payload) {
+  const res = payload;
+  return res;
+}
+`,
+				"src/views/StatementView.vue": `<!-- Issues a new fiscal statement. -->
+<script setup>
+import { issue } from '../lib/issuing.js'
+
+async function submit() {
+  const res = await issue({ amount: 100 })
+  return res
+}
+</script>
+<template>
+  <button @click="submit">Submit</button>
+</template>
+`,
+			},
+			expectedEdges: []staticEdgeSpec{
+				{fromQN: "StatementView.submit", kind: domain.EdgeCalls, toQN: "issue"},
+			},
+		},
+		{
+			lang: domain.LangC,
+			files: map[string]string{
+				"src/journal.c": `/* Writes a pending DPS entry to disk. */
+int journal_record(const char *id) {
+    if (!id) return -1;
+    return 0;
+}
+`,
+				"src/agent.c": `/* Handles an HTTP issue request. */
+int agent_handle(const char *id) {
+    int rc = journal_record(id);
+    return rc;
+}
+`,
+			},
+			expectedEdges: []staticEdgeSpec{
+				{fromQN: "agent_handle", kind: domain.EdgeCalls, toQN: "journal_record"},
+			},
+		},
 	}
 }

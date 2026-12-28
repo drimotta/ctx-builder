@@ -18,9 +18,9 @@ func TestMetrics_IRAndBundleScoring(t *testing.T) {
 		{QualifiedName: "pkg.Distractor", FilePath: "pkg/other.go"},
 		{QualifiedName: "pkg.TargetA", FilePath: "pkg/a.go"},
 		{QualifiedName: "pkg.TestHelper", FilePath: "pkg/a_test.go"},
-		{QualifiedName: "pkg.TargetB", FilePath: "pkg/b.go"},
+		{QualifiedName: "Cascalho::TargetB", FilePath: "cascalho-server/app/b.rb"},
 	}
-	targets := []string{"pkg.TargetA", "pkg.TargetB"}
+	targets := []string{"pkg.TargetA", "cascalho-server/app/b.rb:Cascalho::TargetB"}
 
 	ir := eval.ComputeIRMetrics(ranked, targets)
 	// First hit at rank 2 => MRR = 0.5
@@ -309,6 +309,110 @@ func TestParserAndResolverEval_MultiLanguagePrecisionRecall(t *testing.T) {
 	}
 	if report.SkeletonCompressionRatio < 0.30 {
 		t.Fatalf("expected skeleton compression ratio >= 0.30, got %.3f", report.SkeletonCompressionRatio)
+	}
+}
+
+func TestCompositeMultiRepoRecordAndReplayOffline(t *testing.T) {
+	ctx := context.Background()
+
+	makeGitRepo := func(files map[string]string) string {
+		dir := t.TempDir()
+		for rel, content := range files {
+			full := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Eval",
+				"GIT_AUTHOR_EMAIL=eval@example.com",
+				"GIT_COMMITTER_NAME=Eval",
+				"GIT_COMMITTER_EMAIL=eval@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		runGit("init", "-q")
+		runGit("add", ".")
+		runGit("commit", "-q", "--no-gpg-sign", "-m", "init")
+		return dir
+	}
+
+	repoRust := makeGitRepo(map[string]string{
+		"nfse-ffi/src/abi.rs": `/// Signs a DPS XML document over the C ABI.
+#[no_mangle]
+pub extern "C" fn nfse_sign_dps(req: *const u8) -> i32 {
+    0
+}
+`,
+	})
+	repoC := makeGitRepo(map[string]string{
+		"src/agent.c": `/* Local HTTP agent on port 1917 handling /issue signing requests. */
+int agent_handle(const char *uri, const char *body) {
+    if (strcmp(uri, "/issue") == 0) {
+        return nfse_sign_dps(body);
+    }
+    return 0;
+}
+`,
+	})
+
+	suite := eval.Suite{
+		Name: "multi-fixture",
+		Repos: map[string]string{
+			"libnfse":    repoRust,
+			"nfse-agent": repoC,
+		},
+		Budgets: []int{4000, 12000},
+		Depths:  []int{1},
+		Cases: []eval.Case{
+			{
+				ID:                    "agent-to-ffi",
+				Archetype:             "cross_layer",
+				Query:                 "port 1917 agent_handle handling local HTTP /issue requests",
+				MustHaveSymbols:       []string{"nfse-agent/src/agent.c:agent_handle"},
+				MustHaveCollaborators: []string{"libnfse/nfse-ffi/src/abi.rs:nfse_sign_dps"},
+				MustHaveFiles:         []string{"nfse-agent/src/agent.c", "libnfse/nfse-ffi/src/abi.rs"},
+			},
+		},
+	}
+
+	snapDir := filepath.Join(t.TempDir(), "multi-snap")
+	rec, err := eval.Record(ctx, eval.RecordOptions{
+		SnapshotDir:  snapDir,
+		Suite:        suite,
+		ProviderName: "test-hash",
+		Embedder:     embedder.NewHashEmbedder("multi:hash:32", 32),
+	})
+	if err != nil {
+		t.Fatalf("Record(composite) error: %v", err)
+	}
+	if len(rec.Manifest.Repos) != 2 || rec.Manifest.Repos["libnfse"].Commit == "" || rec.Manifest.Repos["nfse-agent"].Commit == "" {
+		t.Fatalf("expected pinned commits for both repos in manifest, got %+v", rec.Manifest.Repos)
+	}
+	if rec.Summary.Budgets["4000"].CollabRecall < 1.0 {
+		t.Fatalf("expected cross-repo FFI collaborator in 4000 bundle, got %.3f", rec.Summary.Budgets["4000"].CollabRecall)
+	}
+
+	// Replay offline in both query and full modes with FailOnMissEmbedder.
+	for _, mode := range []eval.ReplayMode{eval.ReplayModeQuery, eval.ReplayModeFull} {
+		rep, err := eval.Replay(ctx, eval.ReplayOptions{
+			SnapshotDir: snapDir,
+			Suite:       suite,
+			Mode:        mode,
+		})
+		if err != nil {
+			t.Fatalf("Replay(%s) composite error: %v", mode, err)
+		}
+		if rep.Summary.Hybrid.MRR != rec.Summary.Hybrid.MRR {
+			t.Fatalf("composite replay(%s) MRR drift: got %.4f want %.4f", mode, rep.Summary.Hybrid.MRR, rec.Summary.Hybrid.MRR)
+		}
 	}
 }
 

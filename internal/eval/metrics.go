@@ -442,8 +442,12 @@ func DiffReports(baseline, candidate RunReport, thresh DiffThresholds) DiffResul
 func FormatScorecard(r RunReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== ctx-eval Scorecard (%s) ===\n", r.Mode)
+	commitLabel := shortSHA(r.Manifest.RepoCommit)
+	if len(r.Manifest.Repos) > 0 {
+		commitLabel = fmt.Sprintf("multi(%d repos)", len(r.Manifest.Repos))
+	}
 	fmt.Fprintf(&b, "suite=%s snapshot=%s commit=%s model=%s cases=%d (pos=%d neg=%d)\n",
-		r.Manifest.SuiteName, r.SnapshotID, shortSHA(r.Manifest.RepoCommit), r.Manifest.ModelID,
+		r.Manifest.SuiteName, r.SnapshotID, commitLabel, r.Manifest.ModelID,
 		r.Summary.CaseCount, r.Summary.PositiveCaseCount, r.Summary.NegativeCaseCount)
 	fmt.Fprintf(&b, "\nSeed Retrieval:\n")
 	fmt.Fprintf(&b, "  %-10s  R@10=%-6.3f  R@30=%-6.3f  MRR=%-6.3f  nDCG@10=%-6.3f\n",
@@ -515,16 +519,30 @@ func matchAnyTarget(filePath, qualifiedName string, targets []string) int {
 }
 
 // matchesSymbolLabel supports exact QualifiedName matches as well as explicit
-// "file/path.go:pkg.Symbol" syntax for disambiguating duplicate names.
+// "file/path.rb:Module::Symbol" syntax for disambiguating duplicate names even
+// when the symbol itself contains "::" namespace separators.
 func matchesSymbolLabel(filePath, qualifiedName, label string) bool {
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return false
 	}
-	if idx := strings.IndexByte(label, ':'); idx > 0 && !strings.Contains(label, "::") {
-		wantFile := label[:idx]
-		wantSym := label[idx+1:]
-		return filePath == wantFile && qualifiedName == wantSym
+	// Find the first single ':' (not part of "::") that follows a file-like prefix.
+	for i := 0; i < len(label); i++ {
+		if label[i] != ':' {
+			continue
+		}
+		if i+1 < len(label) && label[i+1] == ':' {
+			i++
+			continue
+		}
+		if i > 0 {
+			wantFile := label[:i]
+			wantSym := label[i+1:]
+			if strings.ContainsAny(wantFile, "/.") {
+				return filePath == wantFile && qualifiedName == wantSym
+			}
+		}
+		break
 	}
 	return qualifiedName == label
 }

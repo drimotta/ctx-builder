@@ -14,6 +14,7 @@ import (
 	"softwares.drimotta.dev/ctx-builder/internal/embedder"
 	"softwares.drimotta.dev/ctx-builder/internal/indexer"
 	"softwares.drimotta.dev/ctx-builder/internal/store"
+	"softwares.drimotta.dev/ctx-builder/internal/workspace"
 )
 
 // CLIDeps injects streams, environment lookup, and embedder construction into
@@ -113,7 +114,14 @@ func newRecordCmd(deps CLIDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedProv, err := config.ResolveProvider(appCfg, provCfg, canonicalRepo, provider, allowRemote)
+			var resolvedProv config.ResolvedProvider
+			if multiTargets, mErr := resolveMultiRepoTargets(canonicalRepo, suite.Repos); mErr != nil {
+				return mErr
+			} else if len(multiTargets) > 0 {
+				resolvedProv, err = config.ResolveWorkspaceProvider(appCfg, provCfg, multiTargets, provider, allowRemote)
+			} else {
+				resolvedProv, err = config.ResolveProvider(appCfg, provCfg, canonicalRepo, provider, allowRemote)
+			}
 			if err != nil {
 				return err
 			}
@@ -332,6 +340,45 @@ func newValidateCmd(deps CLIDeps) *cobra.Command {
 			canonicalRepo, err := config.CanonicalRepoPath(repoPath)
 			if err != nil {
 				return err
+			}
+			if multiTargets, mErr := resolveMultiRepoTargets(canonicalRepo, suite.Repos); mErr != nil {
+				return mErr
+			} else if len(multiTargets) > 0 {
+				emb := embedder.NewHashEmbedder("validate:16", 16)
+				reg := app.NewDefaultRegistry()
+				members := make([]workspace.Member, 0, len(multiTargets))
+				defer func() {
+					for _, m := range members {
+						_ = m.Store.Close()
+					}
+				}()
+				for _, t := range multiTargets {
+					st, err := store.OpenSQLite(":memory:", 16)
+					if err != nil {
+						return err
+					}
+					if _, err := indexer.New(reg, st, emb).Index(cmd.Context(), indexer.Options{
+						RepoRoot:    t.RepoRoot,
+						ExtraIgnore: suite.Ignore,
+						Full:        true,
+					}); err != nil {
+						_ = st.Close()
+						return err
+					}
+					members = append(members, workspace.Member{Alias: t.Alias, RepoRoot: t.RepoRoot, Store: st})
+				}
+				problems, err := ValidateSuiteAgainstWorkspace(cmd.Context(), members, suite)
+				if err != nil {
+					return err
+				}
+				if len(problems) > 0 {
+					for _, p := range problems {
+						fmt.Fprintln(deps.Stderr, p)
+					}
+					return fmt.Errorf("suite validation failed with %d invalid label(s)", len(problems))
+				}
+				fmt.Fprintf(deps.Stdout, "suite %q is valid (%d cases checked across %d federated repos)\n", suite.Name, len(suite.Cases), len(members))
+				return nil
 			}
 			st, err := store.OpenSQLite(":memory:", 16)
 			if err != nil {

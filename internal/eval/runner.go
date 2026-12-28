@@ -112,9 +112,22 @@ func Record(ctx context.Context, opts RecordOptions) (RunReport, error) {
 	if strings.TrimSpace(opts.SnapshotDir) == "" {
 		return RunReport{}, fmt.Errorf("Record requires SnapshotDir")
 	}
-	canonicalRepo, err := config.CanonicalRepoPath(opts.RepoRoot)
-	if err != nil {
+	canonicalRepo := ""
+	if strings.TrimSpace(opts.RepoRoot) != "" {
+		var err error
+		canonicalRepo, err = config.CanonicalRepoPath(opts.RepoRoot)
+		if err != nil {
+			return RunReport{}, err
+		}
+	}
+
+	// Automatically switch to composite multi-repo recording when the suite
+	// declares `repos:` or when RepoRoot is a non-git umbrella containing nested git repos.
+	if multiTargets, err := resolveMultiRepoTargets(canonicalRepo, opts.Suite.Repos); err != nil {
 		return RunReport{}, err
+	} else if len(multiTargets) > 0 {
+		opts.RepoRoot = canonicalRepo
+		return recordComposite(ctx, opts, multiTargets)
 	}
 
 	commit := strings.TrimSpace(opts.Commit)
@@ -229,6 +242,9 @@ func Replay(ctx context.Context, opts ReplayOptions) (RunReport, error) {
 	manifest, err := LoadManifest(filepath.Join(opts.SnapshotDir, manifestFilename))
 	if err != nil {
 		return RunReport{}, err
+	}
+	if len(manifest.Repos) > 0 {
+		return replayComposite(ctx, opts, manifest)
 	}
 
 	repoRoot := opts.RepoRoot

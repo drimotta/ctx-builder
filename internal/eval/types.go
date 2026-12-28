@@ -29,12 +29,13 @@ const (
 // Suite defines a declarative collection of labeled evaluation queries and
 // execution budgets loaded from YAML.
 type Suite struct {
-	Name        string   `yaml:"name" json:"name"`
-	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
-	Budgets     []int    `yaml:"budgets,omitempty" json:"budgets,omitempty"`
-	Depths      []int    `yaml:"depths,omitempty" json:"depths,omitempty"`
-	Ignore      []string `yaml:"ignore,omitempty" json:"ignore,omitempty"`
-	Cases       []Case   `yaml:"cases" json:"cases"`
+	Name        string            `yaml:"name" json:"name"`
+	Description string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Repos       map[string]string `yaml:"repos,omitempty" json:"repos,omitempty"`
+	Budgets     []int             `yaml:"budgets,omitempty" json:"budgets,omitempty"`
+	Depths      []int             `yaml:"depths,omitempty" json:"depths,omitempty"`
+	Ignore      []string          `yaml:"ignore,omitempty" json:"ignore,omitempty"`
+	Cases       []Case            `yaml:"cases" json:"cases"`
 }
 
 // Case defines a single natural-language work item, stack trace, or negative
@@ -50,21 +51,29 @@ type Case struct {
 	Depth                 *int     `yaml:"depth,omitempty" json:"depth,omitempty"`
 }
 
+// RepoSnapshot pins one member repository's canonical root and git commit SHA
+// inside a composite multi-repo SnapshotManifest.
+type RepoSnapshot struct {
+	Root   string `json:"root"`
+	Commit string `json:"commit"`
+}
+
 // SnapshotManifest captures the immutable provenance required to deterministically
-// replay a recorded evaluation state offline.
+// replay a recorded evaluation state offline (single-repo or composite multi-repo).
 type SnapshotManifest struct {
-	ID           domain.ID `json:"id"`
-	CreatedAt    string    `json:"created_at"`
-	SuiteName    string    `json:"suite_name"`
-	RepoRoot     string    `json:"repo_root"`
-	RepoCommit   string    `json:"repo_commit"`
-	ToolCommit   string    `json:"tool_commit,omitempty"`
-	ProviderName string    `json:"provider_name"`
-	ModelID      string    `json:"model_id"`
-	Dimensions   int       `json:"dimensions"`
-	Ignore       []string  `json:"ignore,omitempty"`
-	Budgets      []int     `json:"budgets"`
-	Depths       []int     `json:"depths"`
+	ID           domain.ID               `json:"id"`
+	CreatedAt    string                  `json:"created_at"`
+	SuiteName    string                  `json:"suite_name"`
+	RepoRoot     string                  `json:"repo_root"`
+	RepoCommit   string                  `json:"repo_commit"`
+	Repos        map[string]RepoSnapshot `json:"repos,omitempty"`
+	ToolCommit   string                  `json:"tool_commit,omitempty"`
+	ProviderName string                  `json:"provider_name"`
+	ModelID      string                  `json:"model_id"`
+	Dimensions   int                     `json:"dimensions"`
+	Ignore       []string                `json:"ignore,omitempty"`
+	Budgets      []int                   `json:"budgets"`
+	Depths       []int                   `json:"depths"`
 }
 
 // RankedItem represents one ranked symbol candidate returned by a retrieval arm.
