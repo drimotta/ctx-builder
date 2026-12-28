@@ -20,13 +20,23 @@ import (
 // later delivery milestone.
 var ErrNotImplemented = errors.New("command pipeline not yet implemented")
 
+// WorkspaceMemberRuntime pairs one federated repository member with its
+// resolved external SQLite index path.
+type WorkspaceMemberRuntime struct {
+	Alias       string
+	RepoRoot    string
+	IndexDBPath string
+}
+
 // RuntimeContext holds resolved harness paths and privacy-validated settings for
-// a single CLI invocation.
+// a single CLI invocation (single-repo or federated multi-repo workspace).
 type RuntimeContext struct {
 	ConfigDir          string
 	DataDir            string
 	RepoRoot           string
 	IndexDBPath        string
+	WorkspaceName      string
+	Members            []WorkspaceMemberRuntime
 	EmbeddingCachePath string
 	AppConfig          config.AppConfig
 	ProvidersConfig    config.ProvidersConfig
@@ -90,6 +100,8 @@ type globalFlags struct {
 	configDir   string
 	dataDir     string
 	repoPath    string
+	repos       []string
+	workspace   string
 	provider    string
 	allowRemote bool
 }
@@ -112,7 +124,9 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.StringVar(&flags.configDir, "config-dir", "", "override harness config directory")
 	pf.StringVar(&flags.dataDir, "data-dir", "", "override external SQLite data directory")
-	pf.StringVar(&flags.repoPath, "repo", ".", "target repository or git worktree path")
+	pf.StringVar(&flags.repoPath, "repo", ".", "target repository, git worktree, or multi-repo umbrella path")
+	pf.StringSliceVar(&flags.repos, "repos", nil, "comma-separated or repeated repository paths for federated multi-repo queries")
+	pf.StringVar(&flags.workspace, "workspace", "", "named multi-repo workspace declared in config.yml")
 	pf.StringVar(&flags.provider, "provider", "", "named embedding provider from embedding-providers.yml")
 	pf.BoolVar(&flags.allowRemote, "allow-remote", false, "explicitly permit non-local embedding providers for this run")
 
@@ -159,24 +173,54 @@ func resolveRuntime(deps Dependencies, flags globalFlags) (RuntimeContext, error
 		return RuntimeContext{}, err
 	}
 	dataDir := config.ResolveDataDir(flags.dataDir, appCfg, deps.LookupEnv, deps.HomeDir)
-	repoRoot, err := config.CanonicalRepoPath(flags.repoPath)
+
+	repoInputs := flags.repos
+	if len(repoInputs) == 0 {
+		repoInputs = []string{flags.repoPath}
+	}
+	members, err := config.ResolveWorkspaceMembers(appCfg, flags.workspace, repoInputs)
 	if err != nil {
 		return RuntimeContext{}, err
 	}
-	indexDB, err := config.WorktreeIndexPath(dataDir, repoRoot)
+	resolvedProv, err := config.ResolveWorkspaceProvider(appCfg, provCfg, members, flags.provider, flags.allowRemote)
 	if err != nil {
 		return RuntimeContext{}, err
 	}
-	resolvedProv, err := config.ResolveProvider(appCfg, provCfg, repoRoot, flags.provider, flags.allowRemote)
-	if err != nil {
-		return RuntimeContext{}, err
+
+	memberRuntimes := make([]WorkspaceMemberRuntime, len(members))
+	for i, m := range members {
+		idxPath, err := config.WorktreeIndexPath(dataDir, m.RepoRoot)
+		if err != nil {
+			return RuntimeContext{}, err
+		}
+		memberRuntimes[i] = WorkspaceMemberRuntime{
+			Alias:       m.Alias,
+			RepoRoot:    m.RepoRoot,
+			IndexDBPath: idxPath,
+		}
+	}
+
+	primaryRepo := memberRuntimes[0].RepoRoot
+	primaryDB := memberRuntimes[0].IndexDBPath
+	wsName := strings.TrimSpace(flags.workspace)
+	if len(memberRuntimes) > 1 {
+		if wsName == "" {
+			if len(flags.repos) > 0 {
+				wsName = "federated"
+			} else if canon, err := config.CanonicalRepoPath(flags.repoPath); err == nil {
+				primaryRepo = canon
+				wsName = filepath.Base(canon)
+			}
+		}
 	}
 
 	return RuntimeContext{
 		ConfigDir:          cfgDir,
 		DataDir:            dataDir,
-		RepoRoot:           repoRoot,
-		IndexDBPath:        indexDB,
+		RepoRoot:           primaryRepo,
+		IndexDBPath:        primaryDB,
+		WorkspaceName:      wsName,
+		Members:            memberRuntimes,
 		EmbeddingCachePath: config.EmbeddingCachePath(dataDir),
 		AppConfig:          appCfg,
 		ProvidersConfig:    provCfg,
@@ -229,18 +273,32 @@ func newStatusCmd(deps Dependencies, flags *globalFlags) *cobra.Command {
 }
 
 func formatStatus(ctx context.Context, deps Dependencies, rt RuntimeContext) (string, error) {
-	indexStatus := "not indexed"
-	if info, statErr := os.Stat(rt.IndexDBPath); statErr == nil {
-		indexStatus = fmt.Sprintf("indexed (%d bytes)", info.Size())
-	}
-
 	var out strings.Builder
-	fmt.Fprintf(&out, "repo:            %s\n", rt.RepoRoot)
-	fmt.Fprintf(&out, "config_dir:      %s\n", rt.ConfigDir)
-	fmt.Fprintf(&out, "index_db:        %s (%s)\n", rt.IndexDBPath, indexStatus)
-	fmt.Fprintf(&out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
-	fmt.Fprintf(&out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
-		rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
+	if len(rt.Members) > 1 {
+		fmt.Fprintf(&out, "workspace:       %s (%d repos)\n", rt.WorkspaceName, len(rt.Members))
+		for _, m := range rt.Members {
+			idxStatus := "not indexed"
+			if info, statErr := os.Stat(m.IndexDBPath); statErr == nil {
+				idxStatus = fmt.Sprintf("indexed (%d bytes)", info.Size())
+			}
+			fmt.Fprintf(&out, "  - %-16s %s -> %s (%s)\n", m.Alias, m.RepoRoot, m.IndexDBPath, idxStatus)
+		}
+		fmt.Fprintf(&out, "config_dir:      %s\n", rt.ConfigDir)
+		fmt.Fprintf(&out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
+		fmt.Fprintf(&out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
+			rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
+	} else {
+		indexStatus := "not indexed"
+		if info, statErr := os.Stat(rt.IndexDBPath); statErr == nil {
+			indexStatus = fmt.Sprintf("indexed (%d bytes)", info.Size())
+		}
+		fmt.Fprintf(&out, "repo:            %s\n", rt.RepoRoot)
+		fmt.Fprintf(&out, "config_dir:      %s\n", rt.ConfigDir)
+		fmt.Fprintf(&out, "index_db:        %s (%s)\n", rt.IndexDBPath, indexStatus)
+		fmt.Fprintf(&out, "embedding_cache: %s\n", rt.EmbeddingCachePath)
+		fmt.Fprintf(&out, "provider:        %s (type=%s, model=%s, local_only=%t)\n",
+			rt.Provider.Name, rt.Provider.Spec.Type, rt.Provider.Spec.Model, rt.Provider.Spec.LocalOnly)
+	}
 	if deps.StatusProvider != nil {
 		extra, err := deps.StatusProvider.Status(ctx, rt)
 		if err != nil {

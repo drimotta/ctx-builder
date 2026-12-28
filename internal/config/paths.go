@@ -78,7 +78,16 @@ func WorktreeIndexPath(dataDir, repoPath string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(canonical))
 	shortHash := hex.EncodeToString(sum[:])[:12]
-	slug := sanitizeSlug(filepath.Base(canonical))
+	base := filepath.Base(canonical)
+	// When repositories follow the `<project>/src` layout, prefixing the parent
+	// directory name makes external SQLite filenames human-identifiable.
+	if strings.EqualFold(base, "src") {
+		parent := filepath.Base(filepath.Dir(canonical))
+		if parent != "" && parent != "." && parent != string(filepath.Separator) {
+			base = parent + "-" + base
+		}
+	}
+	slug := sanitizeSlug(base)
 	filename := fmt.Sprintf("%s-%s.db", slug, shortHash)
 	return filepath.Join(filepath.Clean(dataDir), "indexes", filename), nil
 }

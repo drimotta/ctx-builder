@@ -18,9 +18,22 @@ const (
 
 // AppConfig represents the harness-level settings loaded from config.yml.
 type AppConfig struct {
-	Storage  StorageConfig       `yaml:"storage"`
-	Defaults DefaultsConfig      `yaml:"defaults"`
-	Repos    map[string]RepoRule `yaml:"repos,omitempty"`
+	Storage    StorageConfig              `yaml:"storage"`
+	Defaults   DefaultsConfig             `yaml:"defaults"`
+	Repos      map[string]RepoRule        `yaml:"repos,omitempty"`
+	Workspaces map[string]WorkspaceConfig `yaml:"workspaces,omitempty"`
+}
+
+// WorkspaceConfig declares a named group of cooperating repositories (such as
+// backend, frontend, and native FFI libraries) queried as one federated bundle.
+type WorkspaceConfig struct {
+	Repos map[string]string `yaml:"repos"`
+}
+
+// WorkspaceMember identifies one repository participating in a federated workspace.
+type WorkspaceMember struct {
+	Alias    string
+	RepoRoot string
 }
 
 // StorageConfig controls where external SQLite indexes and embedding caches live.
@@ -80,7 +93,8 @@ func DefaultAppConfig() AppConfig {
 				"**/*.min.js",
 			},
 		},
-		Repos: map[string]RepoRule{},
+		Repos:      map[string]RepoRule{},
+		Workspaces: map[string]WorkspaceConfig{},
 	}
 }
 

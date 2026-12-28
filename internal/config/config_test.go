@@ -154,6 +154,9 @@ func TestWorktreeIndexPathIsExternalDeterministicAndCollisionFree(t *testing.T) 
 	if strings.HasPrefix(pathA1, worktreeA) {
 		t.Fatalf("index DB must live outside target repository, got %q", pathA1)
 	}
+	if !strings.HasPrefix(filepath.Base(pathA1), "proj-a-src-") {
+		t.Fatalf("expected src worktree slug to include parent dir name, got %q", filepath.Base(pathA1))
+	}
 
 	cachePath := config.EmbeddingCachePath(dataDir)
 	wantCache := filepath.Join(dataDir, "embeddings.db")
@@ -350,5 +353,49 @@ func TestWriteDefaultFilesCreatesAndRespectsForceFlag(t *testing.T) {
 	}
 	if len(forced) != 2 {
 		t.Fatalf("expected 2 files rewritten with force, got %v", forced)
+	}
+}
+
+func TestWorkspacesDiscoverNestedAndEnforceStrictPrivacyAcrossMembers(t *testing.T) {
+	umbrella := t.TempDir()
+	repoA := filepath.Join(umbrella, "service-a")
+	repoB := filepath.Join(umbrella, "lib-b")
+	if err := os.MkdirAll(filepath.Join(repoA, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoB, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden dot-directory with .git must be ignored.
+	if err := os.MkdirAll(filepath.Join(umbrella, ".stubs", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	discovered, err := config.DiscoverNestedRepos(umbrella)
+	if err != nil {
+		t.Fatalf("DiscoverNestedRepos() error: %v", err)
+	}
+	if len(discovered) != 2 || discovered[0].Alias != "lib-b" || discovered[1].Alias != "service-a" {
+		t.Fatalf("unexpected discovered repos: %+v", discovered)
+	}
+
+	// Single-repo path pointing at a real git repo returns nil from DiscoverNestedRepos.
+	singleDisc, err := config.DiscoverNestedRepos(repoA)
+	if err != nil || len(singleDisc) != 0 {
+		t.Fatalf("expected 0 nested repos for git root, got %+v err=%v", singleDisc, err)
+	}
+
+	// Privacy guard must fail closed if even ONE member lacks allow_remote.
+	canonA, _ := config.CanonicalRepoPath(repoA)
+	appCfg := config.DefaultAppConfig()
+	appCfg.Repos = map[string]config.RepoRule{
+		canonA: {AllowRemote: true},
+	}
+	provCfg := config.DefaultProvidersConfig()
+	if _, err := config.ResolveWorkspaceProvider(appCfg, provCfg, discovered, "gemini-public", false); !errors.Is(err, config.ErrRemoteProviderBlocked) {
+		t.Fatalf("expected ErrRemoteProviderBlocked when one workspace member is local_only, got %v", err)
+	}
+	if res, err := config.ResolveWorkspaceProvider(appCfg, provCfg, discovered, "local-ollama", false); err != nil || res.Name != "local-ollama" {
+		t.Fatalf("expected local-ollama allowed for workspace, got %+v err=%v", res, err)
 	}
 }

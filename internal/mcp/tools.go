@@ -11,14 +11,16 @@ import "context"
 
 // QueryParams carries decoded arguments for the ctx_query and ctx_explain MCP tools.
 type QueryParams struct {
-	Repo        string `json:"repo"`
-	Query       string `json:"query"`
-	Budget      int    `json:"budget"`
-	Format      string `json:"format"`
-	Depth       int    `json:"depth"`
+	Repo        string   `json:"repo"`
+	Repos       []string `json:"repos"`
+	Workspace   string   `json:"workspace"`
+	Query       string   `json:"query"`
+	Budget      int      `json:"budget"`
+	Format      string   `json:"format"`
+	Depth       int      `json:"depth"`
 	// Compact emits only the symbol map, dependency edges, and Tier 2 signatures
 	// (no full implementations or file skeletons) for fast inline orientation.
-	Compact     bool   `json:"compact"`
+	Compact bool `json:"compact"`
 	// AutoIndex uses a pointer so callers can distinguish an omitted field
 	// (fall back to config.yml defaults) from an explicit false override.
 	AutoIndex   *bool  `json:"auto_index"`
@@ -28,17 +30,21 @@ type QueryParams struct {
 
 // IndexParams carries decoded arguments for the ctx_index MCP tool.
 type IndexParams struct {
-	Repo        string `json:"repo"`
-	Full        bool   `json:"full"`
-	Provider    string `json:"provider"`
-	AllowRemote bool   `json:"allow_remote"`
+	Repo        string   `json:"repo"`
+	Repos       []string `json:"repos"`
+	Workspace   string   `json:"workspace"`
+	Full        bool     `json:"full"`
+	Provider    string   `json:"provider"`
+	AllowRemote bool     `json:"allow_remote"`
 }
 
 // StatusParams carries decoded arguments for the ctx_status MCP tool.
 type StatusParams struct {
-	Repo        string `json:"repo"`
-	Provider    string `json:"provider"`
-	AllowRemote bool   `json:"allow_remote"`
+	Repo        string   `json:"repo"`
+	Repos       []string `json:"repos"`
+	Workspace   string   `json:"workspace"`
+	Provider    string   `json:"provider"`
+	AllowRemote bool     `json:"allow_remote"`
 }
 
 // Backend executes ctx-builder operations invoked by MCP tool calls.
@@ -60,7 +66,16 @@ type ToolDefinition struct {
 func ToolDefinitions() []ToolDefinition {
 	repoProp := map[string]any{
 		"type":        "string",
-		"description": "Path to the target repository or git worktree (defaults to the server's configured --repo).",
+		"description": "Path to the target repository, git worktree, or multi-repo umbrella directory (defaults to the server's configured --repo).",
+	}
+	reposProp := map[string]any{
+		"type":        "array",
+		"items":       map[string]any{"type": "string"},
+		"description": "Optional list of repository paths to query or index together as a federated multi-repo workspace.",
+	}
+	workspaceProp := map[string]any{
+		"type":        "string",
+		"description": "Optional named multi-repo workspace configured under workspaces in config.yml.",
 	}
 	providerProp := map[string]any{
 		"type":        "string",
@@ -100,6 +115,8 @@ func ToolDefinitions() []ToolDefinition {
 				"properties": map[string]any{
 					"query":        queryProp,
 					"repo":         repoProp,
+					"repos":        reposProp,
+					"workspace":    workspaceProp,
 					"budget":       budgetProp,
 					"format": map[string]any{
 						"type":        "string",
@@ -117,11 +134,13 @@ func ToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "ctx_index",
-			Description: "Incrementally parse ASTs and embed changed symbols for a repository worktree into ctx-builder's external SQLite index.",
+			Description: "Incrementally parse ASTs and embed changed symbols for a repository worktree or multi-repo workspace into ctx-builder's external SQLite index.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"repo": repoProp,
+					"repo":      repoProp,
+					"repos":     reposProp,
+					"workspace": workspaceProp,
 					"full": map[string]any{
 						"type":        "boolean",
 						"description": "Rebuild the repository index from scratch instead of incrementally.",
@@ -139,6 +158,8 @@ func ToolDefinitions() []ToolDefinition {
 				"properties": map[string]any{
 					"query":        queryProp,
 					"repo":         repoProp,
+					"repos":        reposProp,
+					"workspace":    workspaceProp,
 					"budget":       budgetProp,
 					"depth":        depthProp,
 					"compact":      compactProp,
@@ -156,6 +177,8 @@ func ToolDefinitions() []ToolDefinition {
 				"type": "object",
 				"properties": map[string]any{
 					"repo":         repoProp,
+					"repos":        reposProp,
+					"workspace":    workspaceProp,
 					"provider":     providerProp,
 					"allow_remote": allowRemoteProp,
 				},

@@ -31,6 +31,9 @@ func LoadAppConfig(path string) (AppConfig, error) {
 	if cfg.Repos == nil {
 		cfg.Repos = map[string]RepoRule{}
 	}
+	if cfg.Workspaces == nil {
+		cfg.Workspaces = map[string]WorkspaceConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return AppConfig{}, fmt.Errorf("invalid app config %q: %w", path, err)
 	}

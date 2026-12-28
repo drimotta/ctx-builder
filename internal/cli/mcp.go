@@ -43,10 +43,16 @@ type mcpBackend struct {
 	defaults globalFlags
 }
 
-func (b *mcpBackend) resolve(repo, provider string, allowRemote bool) (RuntimeContext, error) {
+func (b *mcpBackend) resolve(repo string, repos []string, workspace, provider string, allowRemote bool) (RuntimeContext, error) {
 	f := b.defaults
 	if strings.TrimSpace(repo) != "" {
 		f.repoPath = repo
+	}
+	if len(repos) > 0 {
+		f.repos = repos
+	}
+	if strings.TrimSpace(workspace) != "" {
+		f.workspace = workspace
 	}
 	if strings.TrimSpace(provider) != "" {
 		f.provider = provider
@@ -58,7 +64,7 @@ func (b *mcpBackend) resolve(repo, provider string, allowRemote bool) (RuntimeCo
 }
 
 func (b *mcpBackend) Query(ctx context.Context, p mcp.QueryParams) (string, error) {
-	rt, err := b.resolve(p.Repo, p.Provider, p.AllowRemote)
+	rt, err := b.resolve(p.Repo, p.Repos, p.Workspace, p.Provider, p.AllowRemote)
 	if err != nil {
 		return "", err
 	}
@@ -69,7 +75,7 @@ func (b *mcpBackend) Query(ctx context.Context, p mcp.QueryParams) (string, erro
 }
 
 func (b *mcpBackend) Explain(ctx context.Context, p mcp.QueryParams) (string, error) {
-	rt, err := b.resolve(p.Repo, p.Provider, p.AllowRemote)
+	rt, err := b.resolve(p.Repo, p.Repos, p.Workspace, p.Provider, p.AllowRemote)
 	if err != nil {
 		return "", err
 	}
@@ -80,7 +86,7 @@ func (b *mcpBackend) Explain(ctx context.Context, p mcp.QueryParams) (string, er
 }
 
 func (b *mcpBackend) Index(ctx context.Context, p mcp.IndexParams) (string, error) {
-	rt, err := b.resolve(p.Repo, p.Provider, p.AllowRemote)
+	rt, err := b.resolve(p.Repo, p.Repos, p.Workspace, p.Provider, p.AllowRemote)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +100,7 @@ func (b *mcpBackend) Index(ctx context.Context, p mcp.IndexParams) (string, erro
 }
 
 func (b *mcpBackend) Status(ctx context.Context, p mcp.StatusParams) (string, error) {
-	rt, err := b.resolve(p.Repo, p.Provider, p.AllowRemote)
+	rt, err := b.resolve(p.Repo, p.Repos, p.Workspace, p.Provider, p.AllowRemote)
 	if err != nil {
 		return "", err
 	}
