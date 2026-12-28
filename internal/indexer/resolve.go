@@ -226,6 +226,8 @@ func languagesCompatible(from, to domain.Language) bool {
 		return true
 	case (from == domain.LangRuby && to == domain.LangRubyTemplate) || (from == domain.LangRubyTemplate && to == domain.LangRuby):
 		return true
+	case (from == domain.LangVue && to == domain.LangTypeScript) || (from == domain.LangTypeScript && to == domain.LangVue):
+		return true
 	default:
 		return false
 	}

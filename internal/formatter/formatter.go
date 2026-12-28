@@ -230,6 +230,12 @@ func fenceLangForPath(p string) string {
 		return "sql"
 	case ".css":
 		return "css"
+	case ".vue":
+		return "vue"
+	case ".c", ".h":
+		return "c"
+	case ".m":
+		return "objc"
 	default:
 		return ""
 	}
