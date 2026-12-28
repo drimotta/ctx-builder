@@ -21,13 +21,17 @@ type Seed struct {
 
 // Options controls bounded AST graph traversal depth and edge-type decay weights.
 type Options struct {
-	Depth          int
-	MaxSeeds       int
-	MaxNodes       int
-	TypeRefWeight  float64
-	CalleeWeight   float64
-	CallerWeight   float64
-	SiblingWeight  float64
+	Depth         int
+	MaxSeeds      int
+	MaxNodes      int
+	TypeRefWeight float64
+	CalleeWeight  float64
+	CallerWeight  float64
+	SiblingWeight float64
+	// IncludeTests allows graph expansion to traverse into automated test files.
+	// Left false on production queries so test callers (e.g. TestFoo -> Foo) do
+	// not crowd out production collaborators in packed bundles.
+	IncludeTests bool
 }
 
 // DefaultOptions returns conservative 1-hop expansion weights prioritizing types
@@ -128,7 +132,7 @@ func Expand(ctx context.Context, st store.Store, seeds []Seed, opts Options) (Ex
 				}
 				return
 			}
-			if prev, ok := proposals[targetID]; !ok || score > prev.score {
+			if prev, ok := proposals[targetID]; !ok || score > prev.score || (score == prev.score && reason < prev.reason) {
 				proposals[targetID] = pendingProposal{
 					targetID: targetID,
 					score:    score,
@@ -201,6 +205,9 @@ func Expand(ctx context.Context, st store.Store, seeds []Seed, opts Options) (Ex
 
 		nextFrontier := make([]domain.ID, 0, len(records))
 		for _, rec := range records {
+			if !opts.IncludeTests && domain.IsTestFilePath(rec.FilePath) {
+				continue
+			}
 			prop := proposals[rec.Symbol.ID]
 			nodesByID[rec.Symbol.ID] = &Node{
 				Record: rec,
@@ -242,9 +249,30 @@ func Expand(ctx context.Context, st store.Store, seeds []Seed, opts Options) (Ex
 			edges = append(edges, e)
 		}
 	}
+	// Sort edges by deterministic symbol identity (file path + qualified name +
+	// kind) rather than freshly minted UUIDv7 symbol IDs so repeated full
+	// indexes produce identical bundle output.
 	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].FromSymbolID != edges[j].FromSymbolID {
-			return edges[i].FromSymbolID < edges[j].FromSymbolID
+		fi, fj := nodesByID[edges[i].FromSymbolID], nodesByID[edges[j].FromSymbolID]
+		if fi != nil && fj != nil {
+			if fi.Record.FilePath != fj.Record.FilePath {
+				return fi.Record.FilePath < fj.Record.FilePath
+			}
+			if fi.Record.Symbol.QualifiedName != fj.Record.Symbol.QualifiedName {
+				return fi.Record.Symbol.QualifiedName < fj.Record.Symbol.QualifiedName
+			}
+		}
+		if edges[i].Kind != edges[j].Kind {
+			return edges[i].Kind < edges[j].Kind
+		}
+		ti, tj := nodesByID[edges[i].ToSymbolID], nodesByID[edges[j].ToSymbolID]
+		if ti != nil && tj != nil {
+			if ti.Record.FilePath != tj.Record.FilePath {
+				return ti.Record.FilePath < tj.Record.FilePath
+			}
+			if ti.Record.Symbol.QualifiedName != tj.Record.Symbol.QualifiedName {
+				return ti.Record.Symbol.QualifiedName < tj.Record.Symbol.QualifiedName
+			}
 		}
 		return edges[i].ToName < edges[j].ToName
 	})

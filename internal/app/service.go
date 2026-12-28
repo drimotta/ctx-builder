@@ -210,6 +210,7 @@ func (s *Service) runQueryPipeline(
 
 	gOpts := graph.DefaultOptions()
 	gOpts.Depth = req.Depth
+	gOpts.IncludeTests = retriever.QueryTargetsTests(req.RawQuery)
 	expanded, err := graph.Expand(ctx, st, seeds, gOpts)
 	if err != nil {
 		return retriever.Result{}, graph.ExpandedGraph{}, packer.Result{}, err

@@ -156,8 +156,8 @@ func FormatExplain(rawQuery string, ret retriever.Result, exp graph.ExpandedGrap
 		if i >= 15 {
 			break
 		}
-		fmt.Fprintf(&out, "%2d. %-42s  rrf=%.4f  vec=#%d(%.3f)  fts=#%d(%.2f)  path=+%.3f  [%s]\n",
-			i+1, c.Record.Symbol.QualifiedName, c.RRFScore, c.VecRank, c.VecScore, c.FTSRank, c.FTSScore, c.PathBoost, c.Record.FilePath)
+		fmt.Fprintf(&out, "%2d. %-42s  rrf=%.4f  vec=#%d(%.3f)  fts=#%d(%.2f)  path=+%.3f  ident=+%.3f  [%s]\n",
+			i+1, c.Record.Symbol.QualifiedName, c.RRFScore, c.VecRank, c.VecScore, c.FTSRank, c.FTSScore, c.PathBoost, c.IdentBoost, c.Record.FilePath)
 	}
 
 	tierByID := make(map[domain.ID]domain.Tier, len(packed.Bundle.Symbols))

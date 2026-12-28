@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -173,6 +174,26 @@ type FileSkeleton struct {
 	FilePath string
 	Language Language
 	Content  string
+}
+
+// IsTestFilePath reports whether a repo-relative POSIX file path belongs to an
+// automated test or spec file across supported language conventions.
+// Sharing this pure predicate in domain keeps retrieval demotion and AST graph
+// expansion consistent without coupling internal packages together.
+func IsTestFilePath(filePath string) bool {
+	base := strings.ToLower(path.Base(filePath))
+	if strings.HasSuffix(base, "_test.go") ||
+		strings.HasSuffix(base, "_test.rb") ||
+		strings.HasSuffix(base, "_spec.rb") ||
+		strings.HasSuffix(base, "_test.rs") ||
+		strings.HasPrefix(base, "test_") ||
+		strings.Contains(base, ".test.") ||
+		strings.Contains(base, ".spec.") {
+		return true
+	}
+	return strings.HasPrefix(filePath, "test/") ||
+		strings.HasPrefix(filePath, "tests/") ||
+		strings.HasPrefix(filePath, "spec/")
 }
 
 // ContextBundle is the token-budgeted output artifact produced for a coding harness.

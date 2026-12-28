@@ -201,3 +201,75 @@ func TestHybridRetrieverDemotesTestFilesUnlessQueryMentionsTests(t *testing.T) {
 			res.Candidates[0].RRFScore, res.Candidates[1].RRFScore)
 	}
 }
+
+func TestScanHintsExtractsSQLAndCSSAndQueryTargetsTestsUsesWordBoundaries(t *testing.T) {
+	hints := retriever.ScanHints("check db/migrations/001_songs.sql and assets/theme.css for layout bug")
+	foundSQL, foundCSS := false, false
+	for _, p := range hints.FilePaths {
+		if p == "db/migrations/001_songs.sql" {
+			foundSQL = true
+		}
+		if p == "assets/theme.css" {
+			foundCSS = true
+		}
+	}
+	if !foundSQL || !foundCSS {
+		t.Fatalf("expected .sql and .css path hints, got %+v", hints.FilePaths)
+	}
+
+	if retriever.QueryTargetsTests("specify provider precedence for the latest index") {
+		t.Fatal("QueryTargetsTests falsely matched substrings 'specify'/'latest'")
+	}
+	if !retriever.QueryTargetsTests("show the unit test for CachedEmbedder") {
+		t.Fatal("QueryTargetsTests failed to match explicit 'unit test'")
+	}
+}
+
+func TestHybridRetrieverBoostsMentionedIdentifierWithinSameFile(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenSQLite(":memory:", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	fid, _ := domain.NewID()
+	sOther, _ := domain.NewID()
+	sTarget, _ := domain.NewID()
+	if err := st.ReplaceFile(ctx, store.FileReplacement{
+		File: domain.File{ID: fid, Path: "internal/store/sqlite.go", Language: domain.LangGo, ContentHash: "h"},
+		Symbols: []domain.Symbol{
+			{
+				ID: sOther, FileID: fid, Kind: domain.SymbolMethod,
+				Name: "ListFiles", QualifiedName: "store.SQLiteStore.ListFiles",
+				Signature: "func (s *SQLiteStore) ListFiles()", DocComment: "Lists files in sqlite store.",
+			},
+			{
+				ID: sTarget, FileID: fid, Kind: domain.SymbolMethod,
+				Name: "SearchFTS", QualifiedName: "store.SQLiteStore.SearchFTS",
+				Signature: "func (s *SQLiteStore) SearchFTS()", DocComment: "Lists files in sqlite store.",
+			},
+		},
+		Vectors: map[domain.ID][]float32{
+			sOther:  {1, 0, 0, 0},
+			sTarget: {1, 0, 0, 0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ret := retriever.New(st, embedder.NewHashEmbedder("test:4", 4))
+	res, err := ret.Search(ctx, "panic in internal/store/sqlite.go at SearchFTS", retriever.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Candidates) < 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(res.Candidates))
+	}
+	if res.Candidates[0].Record.Symbol.Name != "SearchFTS" {
+		t.Fatalf("expected identifier-boosted SearchFTS first, got %q", res.Candidates[0].Record.Symbol.QualifiedName)
+	}
+	if res.Candidates[0].IdentBoost <= 0 {
+		t.Fatalf("expected positive IdentBoost, got %f", res.Candidates[0].IdentBoost)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"softwares.drimotta.dev/ctx-builder/internal/domain"
 	"softwares.drimotta.dev/ctx-builder/internal/embedder"
@@ -16,8 +17,8 @@ import (
 )
 
 var (
-	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|py|templ|erb|haml|slim|jinja|jinja2|j2)\b`)
-	identPattern    = regexp.MustCompile(`\b(?:[A-Z][A-Za-z0-9]*(?:(?:::|\.)[A-Za-z0-9_]+)*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b`)
+	filePathPattern = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:go|rb|rake|rs|ts|tsx|js|jsx|py|templ|erb|haml|slim|jinja|jinja2|j2|sql|css)\b`)
+	identPattern    = regexp.MustCompile(`\b(?:[A-Z][A-Za-z0-9]*(?:(?:::|\.)[A-Za-z0-9_]+)*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*)\b`)
 )
 
 // Hints holds non-destructively extracted file paths and code identifiers found
@@ -29,26 +30,30 @@ type Hints struct {
 
 // Options tunes hybrid candidate retrieval and RRF weights.
 type Options struct {
-	TopKVector int
-	TopKFTS    int
-	RRFK       float64
-	VecWeight  float64
-	FTSWeight  float64
+	TopKVector     int
+	TopKFTS        int
+	RRFK           float64
+	VecWeight      float64
+	FTSWeight      float64
 	PathBoost      float64
+	IdentBoost     float64
 	TestFileWeight float64
 	MaxResults     int
 }
 
 // DefaultOptions returns balanced hybrid retrieval defaults.
+// Using RRFK=20 keeps rank-1 exact matches competitive against mediocre dual-list
+// hits while still rewarding strong agreement between dense and lexical search.
 func DefaultOptions() Options {
 	return Options{
 		TopKVector:     40,
 		TopKFTS:        40,
-		RRFK:           60.0,
+		RRFK:           20.0,
 		VecWeight:      1.0,
 		FTSWeight:      1.0,
-		PathBoost:      0.015,
-		TestFileWeight: 0.50,
+		PathBoost:      0.025,
+		IdentBoost:     0.025,
+		TestFileWeight: 0.25,
 		MaxResults:     30,
 	}
 }
@@ -56,13 +61,14 @@ func DefaultOptions() Options {
 // Candidate captures a ranked symbol along with transparent per-signal scores
 // used by both downstream graph expansion and `ctx-builder explain`.
 type Candidate struct {
-	Record    store.SymbolRecord
-	VecRank   int
-	VecScore  float64
-	FTSRank   int
-	FTSScore  float64
-	PathBoost float64
-	RRFScore  float64
+	Record     store.SymbolRecord
+	VecRank    int
+	VecScore   float64
+	FTSRank    int
+	FTSScore   float64
+	PathBoost  float64
+	IdentBoost float64
+	RRFScore   float64
 }
 
 // Result bundles the scanned hints and ranked hybrid candidates for a query.
@@ -162,7 +168,7 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 		return Result{}, fmt.Errorf("load candidate symbols: %w", err)
 	}
 
-	queryMentionsTest := queryTargetsTests(rawQuery)
+	queryMentionsTest := QueryTargetsTests(rawQuery)
 	candidates := make([]Candidate, 0, len(records))
 	for _, rec := range records {
 		c := byID[rec.Symbol.ID]
@@ -178,9 +184,13 @@ func (r *Retriever) Search(ctx context.Context, rawQuery string, opts Options) (
 			c.PathBoost = opts.PathBoost
 			score += opts.PathBoost
 		}
+		if matchesAnyIdentHint(rec.Symbol, hints.Identifiers) {
+			c.IdentBoost = opts.IdentBoost
+			score += opts.IdentBoost
+		}
 		// Demote test files on feature/bug queries so production code paths
 		// occupy top seed slots unless the caller explicitly asked about tests.
-		if !queryMentionsTest && isTestFile(rec.FilePath) {
+		if !queryMentionsTest && domain.IsTestFilePath(rec.FilePath) {
 			score *= opts.TestFileWeight
 		}
 		c.RRFScore = score
@@ -223,6 +233,9 @@ func fillDefaults(opts Options) Options {
 	if opts.PathBoost <= 0 {
 		opts.PathBoost = def.PathBoost
 	}
+	if opts.IdentBoost <= 0 {
+		opts.IdentBoost = def.IdentBoost
+	}
 	if opts.TestFileWeight <= 0 {
 		opts.TestFileWeight = def.TestFileWeight
 	}
@@ -232,23 +245,40 @@ func fillDefaults(opts Options) Options {
 	return opts
 }
 
-func queryTargetsTests(rawQuery string) bool {
-	low := strings.ToLower(rawQuery)
-	return strings.Contains(low, "test") || strings.Contains(low, "spec")
+// QueryTargetsTests reports whether rawQuery explicitly asks about automated
+// tests or specs using whole-word token matching so unrelated words such as
+// "latest", "specify", or "inspect" never disable test-file demotion.
+func QueryTargetsTests(rawQuery string) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(rawQuery), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, tok := range tokens {
+		switch tok {
+		case "test", "tests", "testing", "unittest", "spec", "specs", "tdd", "pytest", "rspec", "minitest":
+			return true
+		}
+	}
+	return false
 }
 
-func isTestFile(filePath string) bool {
-	base := strings.ToLower(path.Base(filePath))
-	if strings.HasSuffix(base, "_test.go") ||
-		strings.HasSuffix(base, "_test.rb") ||
-		strings.HasSuffix(base, "_spec.rb") ||
-		strings.HasSuffix(base, "_test.rs") ||
-		strings.HasPrefix(base, "test_") ||
-		strings.Contains(base, ".test.") ||
-		strings.Contains(base, ".spec.") {
-		return true
+func matchesAnyIdentHint(sym domain.Symbol, hints []string) bool {
+	if len(hints) == 0 {
+		return false
 	}
-	return strings.HasPrefix(filePath, "test/") || strings.HasPrefix(filePath, "tests/") || strings.HasPrefix(filePath, "spec/")
+	symNameLow := strings.ToLower(sym.Name)
+	symQNLow := strings.ToLower(sym.QualifiedName)
+	for _, h := range hints {
+		hl := strings.ToLower(h)
+		if symNameLow == hl || symQNLow == hl {
+			return true
+		}
+		for _, sep := range []string{".", "::", "#"} {
+			if strings.HasSuffix(symQNLow, sep+hl) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func matchesAnyPathHint(filePath string, hints []string) bool {
