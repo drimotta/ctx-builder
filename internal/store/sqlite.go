@@ -126,6 +126,15 @@ func (s *SQLiteStore) migrate(enableWAL bool) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_symbol_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_symbol_id);`,
+		`CREATE TABLE IF NOT EXISTS contracts (
+			id         TEXT PRIMARY KEY,
+			symbol_id  TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+			direction  TEXT NOT NULL,
+			protocol   TEXT NOT NULL,
+			key        TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_contracts_symbol ON contracts(symbol_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_contracts_lookup ON contracts(protocol, key, direction);`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
 			symbol_id UNINDEXED,
 			file_path,
@@ -392,6 +401,21 @@ func (s *SQLiteStore) ReplaceFile(ctx context.Context, repl FileReplacement) err
 		}
 	}
 
+	for _, c := range repl.Contracts {
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO contracts(id, symbol_id, direction, protocol, key)
+			 VALUES(?, ?, ?, ?, ?)`,
+			c.ID.String(),
+			c.SymbolID.String(),
+			string(c.Direction),
+			string(c.Protocol),
+			c.Key,
+		)
+		if err != nil {
+			return fmt.Errorf("insert contract %q (%s:%s): %w", c.SymbolID, c.Protocol, c.Key, err)
+		}
+	}
+
 	return tx.Commit()
 }
 
@@ -615,6 +639,48 @@ func (s *SQLiteStore) ListEdgesTo(ctx context.Context, symbolIDs []domain.ID) ([
 // ListAllEdges returns every edge stored in the index.
 func (s *SQLiteStore) ListAllEdges(ctx context.Context) ([]domain.Edge, error) {
 	return s.queryEdges(ctx, `SELECT id, from_symbol_id, to_symbol_id, to_name, kind, confidence FROM edges`)
+}
+
+// ListContractsBySymbols returns boundary contracts attached to any of symbolIDs.
+func (s *SQLiteStore) ListContractsBySymbols(ctx context.Context, symbolIDs []domain.ID) ([]domain.Contract, error) {
+	if len(symbolIDs) == 0 {
+		return nil, nil
+	}
+	placeholders, args := idPlaceholders(symbolIDs)
+	query := fmt.Sprintf(
+		`SELECT id, symbol_id, direction, protocol, key FROM contracts WHERE symbol_id IN (%s) ORDER BY protocol ASC, key ASC, direction ASC, symbol_id ASC`,
+		placeholders,
+	)
+	return s.queryContracts(ctx, query, args...)
+}
+
+// ListAllContracts returns every boundary contract stored in the index.
+func (s *SQLiteStore) ListAllContracts(ctx context.Context) ([]domain.Contract, error) {
+	return s.queryContracts(ctx, `SELECT id, symbol_id, direction, protocol, key FROM contracts ORDER BY protocol ASC, key ASC, direction ASC, symbol_id ASC`)
+}
+
+func (s *SQLiteStore) queryContracts(ctx context.Context, query string, args ...any) ([]domain.Contract, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query contracts: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.Contract
+	for rows.Next() {
+		var id, symID, dir, proto, key string
+		if err := rows.Scan(&id, &symID, &dir, &proto, &key); err != nil {
+			return nil, err
+		}
+		out = append(out, domain.Contract{
+			ID:        domain.ID(id),
+			SymbolID:  domain.ID(symID),
+			Direction: domain.ContractDirection(dir),
+			Protocol:  domain.ContractProtocol(proto),
+			Key:       key,
+		})
+	}
+	return out, rows.Err()
 }
 
 // UpdateEdgeTargets batch-updates resolved to_symbol_id references inside one transaction.

@@ -24,10 +24,11 @@ type Options struct {
 	Depth         int
 	MaxSeeds      int
 	MaxNodes      int
-	TypeRefWeight float64
-	CalleeWeight  float64
-	CallerWeight  float64
-	SiblingWeight float64
+	TypeRefWeight  float64
+	CalleeWeight   float64
+	CallerWeight   float64
+	ContractWeight float64
+	SiblingWeight  float64
 	// IncludeTests allows graph expansion to traverse into automated test files.
 	// Left false on production queries so test callers (e.g. TestFoo -> Foo) do
 	// not crowd out production collaborators in packed bundles.
@@ -41,9 +42,10 @@ func DefaultOptions() Options {
 		Depth:         1,
 		MaxSeeds:      15,
 		MaxNodes:      40,
-		TypeRefWeight: 0.75,
-		CalleeWeight:  0.65,
-		CallerWeight:  0.50,
+		TypeRefWeight:  0.75,
+		CalleeWeight:   0.65,
+		CallerWeight:   0.50,
+		ContractWeight: 0.65,
 	}
 }
 
@@ -190,6 +192,77 @@ func Expand(ctx context.Context, st store.Store, seeds []Seed, opts Options) (Ex
 			)
 		}
 
+		// Traverse same-store contract pairs (for example Hanami DI `Deps["nfse"]`
+		// -> `Cascalho::Nfse` or intra-umbrella FFI/HTTP/CLI contracts) so
+		// non-AST delegation links expand cleanly on hop 1.
+		if hop == 1 {
+			allContracts, cErr := st.ListAllContracts(ctx)
+			if cErr != nil {
+				return ExpandedGraph{}, fmt.Errorf("list contracts at hop %d: %w", hop, cErr)
+			}
+			if len(allContracts) > 0 {
+				type cKey struct {
+					proto domain.ContractProtocol
+					key   string
+				}
+				providers := make(map[cKey][]domain.Contract)
+				consumers := make(map[cKey][]domain.Contract)
+				bySym := make(map[domain.ID][]domain.Contract)
+				for _, c := range allContracts {
+					bySym[c.SymbolID] = append(bySym[c.SymbolID], c)
+					k := cKey{proto: c.Protocol, key: c.Key}
+					if c.Direction == domain.ContractProvides {
+						providers[k] = append(providers[k], c)
+					} else {
+						consumers[k] = append(consumers[k], c)
+					}
+				}
+				for _, symID := range frontier {
+					srcNode := nodesByID[symID]
+					if srcNode == nil {
+						continue
+					}
+					for _, sc := range bySym[symID] {
+						k := cKey{proto: sc.Protocol, key: sc.Key}
+						var matches []domain.Contract
+						if sc.Direction == domain.ContractConsumes {
+							matches = providers[k]
+						} else if sc.Protocol != domain.ContractDI {
+							matches = consumers[k]
+						}
+						// Cap high-fanout contract keys (e.g., generic `/payments` routes)
+						// so a single common route never floods the expanded graph.
+						if len(matches) == 0 || len(matches) > 6 {
+							continue
+						}
+						for _, mc := range matches {
+							if mc.SymbolID == symID {
+								continue
+							}
+							propose(
+								mc.SymbolID,
+								srcNode.Score*opts.ContractWeight,
+								fmt.Sprintf("%d-hop contract:%s of %s (%s)", hop, sc.Protocol, srcNode.Record.Symbol.QualifiedName, sc.Key),
+							)
+							edgeID, _ := domain.NewID()
+							fromID, toID := symID, mc.SymbolID
+							if sc.Direction == domain.ContractProvides {
+								fromID, toID = mc.SymbolID, symID
+							}
+							seenEdges[edgeID] = domain.Edge{
+								ID:           edgeID,
+								FromSymbolID: fromID,
+								ToSymbolID:   toID,
+								ToName:       fmt.Sprintf("%s:%s", sc.Protocol, sc.Key),
+								Kind:         domain.EdgeContract,
+								Confidence:   0.85,
+							}
+						}
+					}
+				}
+			}
+		}
+
 		if len(proposals) == 0 {
 			break
 		}
@@ -205,7 +278,7 @@ func Expand(ctx context.Context, st store.Store, seeds []Seed, opts Options) (Ex
 
 		nextFrontier := make([]domain.ID, 0, len(records))
 		for _, rec := range records {
-			if !opts.IncludeTests && domain.IsTestFilePath(rec.FilePath) {
+			if !opts.IncludeTests && domain.IsTestSymbol(rec.FilePath, rec.Symbol.QualifiedName) {
 				continue
 			}
 			prop := proposals[rec.Symbol.ID]
@@ -299,6 +372,9 @@ func fillDefaults(opts Options) Options {
 	}
 	if opts.CallerWeight <= 0 {
 		opts.CallerWeight = def.CallerWeight
+	}
+	if opts.ContractWeight <= 0 {
+		opts.ContractWeight = def.ContractWeight
 	}
 	return opts
 }

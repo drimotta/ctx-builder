@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"softwares.drimotta.dev/ctx-builder/internal/contracts"
 	"softwares.drimotta.dev/ctx-builder/internal/domain"
 	"softwares.drimotta.dev/ctx-builder/internal/embedder"
 	"softwares.drimotta.dev/ctx-builder/internal/parser"
@@ -82,6 +85,7 @@ func (r *Runner) Index(ctx context.Context, opts Options) (Summary, error) {
 		FilesPruned:  pruned,
 	}
 
+	repoNameHint := inferRepoNameHint(opts.RepoRoot)
 	modelID := r.embedder.ModelID()
 	for _, wf := range walked {
 		if err := ctx.Err(); err != nil {
@@ -167,6 +171,15 @@ func (r *Runner) Index(ctx context.Context, opts Options) (Summary, error) {
 			})
 		}
 
+		extractedContracts := contracts.Extract(wf.RelPath, wf.Language, rawBytes, symbols, repoNameHint)
+		for i := range extractedContracts {
+			cid, err := domain.NewID()
+			if err != nil {
+				return sum, err
+			}
+			extractedContracts[i].ID = cid
+		}
+
 		repl := store.FileReplacement{
 			File: domain.File{
 				ID:          fileID,
@@ -177,11 +190,12 @@ func (r *Runner) Index(ctx context.Context, opts Options) (Summary, error) {
 				ByteSize:    wf.ByteSize,
 				IndexedAt:   time.Now().Unix(),
 			},
-			Skeleton: parsed.Skeleton,
-			Imports:  parsed.Imports,
-			Symbols:  symbols,
-			Edges:    edges,
-			Vectors:  vectors,
+			Skeleton:  parsed.Skeleton,
+			Imports:   parsed.Imports,
+			Symbols:   symbols,
+			Edges:     edges,
+			Contracts: extractedContracts,
+			Vectors:   vectors,
 		}
 
 		if err := r.store.ReplaceFile(ctx, repl); err != nil {
@@ -240,4 +254,18 @@ func (r *Runner) CountStale(ctx context.Context, repoRoot string, extraIgnore []
 		}
 	}
 	return stale, nil
+}
+
+// inferRepoNameHint extracts a meaningful binary/crate name for CLI contract
+// extraction (preferring the parent folder when RepoRoot ends in `/src`).
+func inferRepoNameHint(repoRoot string) string {
+	clean := filepath.Clean(repoRoot)
+	base := filepath.Base(clean)
+	if strings.EqualFold(base, "src") {
+		parent := filepath.Base(filepath.Dir(clean))
+		if parent != "" && parent != "." && parent != string(filepath.Separator) {
+			return parent
+		}
+	}
+	return base
 }

@@ -25,12 +25,13 @@ type SearchHit struct {
 // FileReplacement bundles every AST and vector artifact for a single source file
 // to be committed atomically in one transaction.
 type FileReplacement struct {
-	File     domain.File
-	Skeleton string
-	Imports  []string
-	Symbols  []domain.Symbol
-	Edges    []domain.Edge
-	Vectors  map[domain.ID][]float32
+	File      domain.File
+	Skeleton  string
+	Imports   []string
+	Symbols   []domain.Symbol
+	Edges     []domain.Edge
+	Contracts []domain.Contract
+	Vectors   map[domain.ID][]float32
 }
 
 // Stats summarizes the health and coverage of a repository index database.
@@ -60,6 +61,8 @@ type Store interface {
 	ListEdgesFrom(ctx context.Context, symbolIDs []domain.ID) ([]domain.Edge, error)
 	ListEdgesTo(ctx context.Context, symbolIDs []domain.ID) ([]domain.Edge, error)
 	ListAllEdges(ctx context.Context) ([]domain.Edge, error)
+	ListContractsBySymbols(ctx context.Context, symbolIDs []domain.ID) ([]domain.Contract, error)
+	ListAllContracts(ctx context.Context) ([]domain.Contract, error)
 	UpdateEdgeTargets(ctx context.Context, resolved map[domain.ID]domain.ID) error
 	SearchFTS(ctx context.Context, query string, limit int) ([]SearchHit, error)
 	SearchVector(ctx context.Context, queryVec []float32, limit int) ([]SearchHit, error)
