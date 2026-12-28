@@ -1,0 +1,273 @@
+name: ctx-builder-self
+description: >
+  Self-hosted evaluation suite targeting ctx-builder's own repository across
+  natural-language tickets, noisy Sentry stack traces, Slack threads,
+  undocumented helper discovery, test-demotion edge cases, cross-layer flows,
+  and out-of-scope negative queries.
+budgets: [4000, 12000]
+depths: [1]
+ignore:
+  - "**/bin/**"
+  - "**/evals/**"
+
+cases:
+  - id: nl-privacy-guard
+    archetype: nl_ticket
+    query: "Block non-local remote embedding providers by default unless the target repo opted in via config or CLI flag"
+    must_have_symbols:
+      - config.ResolveProvider
+    must_have_collaborators:
+      - config.lookupRepoRule
+      - config.CanonicalRepoPath
+    must_have_files:
+      - internal/config/privacy.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-three-tier-packing
+    archetype: nl_ticket
+    query: "Pack ranked symbols greedily under a token budget across Tier 1 full source, Tier 2 signatures with doc comments, and Tier 3 file AST skeletons"
+    must_have_symbols:
+      - packer.Pack
+    must_have_collaborators:
+      - packer.renderFullSnippet
+      - packer.renderSignatureSnippet
+    must_have_files:
+      - internal/packer/packer.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-incremental-caching
+    archetype: nl_ticket
+    query: "Skip unchanged files during incremental indexing using mtime, byte size, and SHA-256 content hashes while reusing cached vectors on body-only edits"
+    must_have_symbols:
+      - indexer.Runner.Index
+    must_have_collaborators:
+      - embedder.CachedEmbedder.Embed
+      - parser.ComputeEmbedHash
+    must_have_files:
+      - internal/indexer/indexer.go
+      - internal/embedder/cached.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-mcp-concurrency
+    archetype: nl_ticket
+    query: "Run MCP initialize and tools/list synchronously over stdio JSON-RPC while dispatching tools/call requests concurrently"
+    must_have_symbols:
+      - mcp.Server.Serve
+    must_have_collaborators:
+      - mcp.NewServer
+      - mcp.ToolDefinitions
+    must_have_files:
+      - internal/mcp/server.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-css-vendored-skip
+    archetype: nl_ticket
+    query: "Automatically skip minified CSS bundles and oversized vendored icon stylesheets like Font Awesome while parsing authored rules"
+    must_have_symbols:
+      - css.Pack.Parse
+    must_have_collaborators:
+      - css.looksMinifiedOrVendored
+    must_have_files:
+      - internal/parser/lang/css/css.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-sql-ddl-parsing
+    archetype: nl_ticket
+    query: "Extract tables with column lists, indexes, views, and foreign-key edges from SQL DDL schema migrations while ignoring INSERT seed dumps"
+    must_have_symbols:
+      - sql.Pack.Parse
+    must_have_files:
+      - internal/parser/lang/sql/sql.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-external-xdg-paths
+    archetype: nl_ticket
+    query: "Store per-worktree SQLite index databases outside target repos using XDG data directories and a canonical path hash"
+    must_have_symbols:
+      - config.WorktreeIndexPath
+    must_have_collaborators:
+      - config.CanonicalRepoPath
+      - config.ResolveDataDir
+    must_have_files:
+      - internal/config/paths.go
+    anti_targets:
+      - _test.go
+
+  - id: nl-graph-decay-weights
+    archetype: nl_ticket
+    query: "Expand retrieval seed symbols across outbound type references, callees, and inbound callers with decaying hop weights"
+    must_have_symbols:
+      - graph.Expand
+    must_have_collaborators:
+      - graph.DefaultOptions
+    must_have_files:
+      - internal/graph/graph.go
+    anti_targets:
+      - _test.go
+
+  - id: sentry-noisy-fts-stacktrace
+    archetype: sentry_trace
+    query: |
+      2026-12-27T14:22:09.884Z level=ERROR env=production service=worker-east-04
+      trace_id=9f8e7d6c5b4a3210fedcba9876543210 request_id=req_0193a8bc44107ef2
+      host=ip-10-42-18-99.ec2.internal container=sha256:aa11bb22cc33dd44ee55ff66
+      region=us-east-1 deployment=release-2026-12-27-rc4 customer_tier=enterprise
+      alert_rule=high_latency_fts_syntax_error pagerduty_incident=PD-88412
+      message="fts5 syntax error near colon when searching raw stack trace"
+      stack:
+        internal/store/sqlite.go:644 in SearchFTS
+        internal/store/sqlite.go:832 in buildFTSQuery
+    must_have_symbols:
+      - store.SQLiteStore.SearchFTS
+    must_have_collaborators:
+      - store.buildFTSQuery
+    must_have_files:
+      - internal/store/sqlite.go
+    anti_targets:
+      - _test.go
+
+  - id: sentry-edge-resolution-panic
+    archetype: sentry_trace
+    query: |
+      ERR edge resolution linked *http.Client to unrelated repository Client struct
+      trace=01941234-5678-7abc-def0-112233445566
+      at internal/indexer/resolve.go:62 resolveOneEdge
+      at internal/indexer/resolve.go:272 isStdlibQualifiedRef
+    must_have_symbols:
+      - indexer.resolveOneEdge
+    must_have_collaborators:
+      - indexer.isStdlibQualifiedRef
+      - indexer.ResolveEdges
+    must_have_files:
+      - internal/indexer/resolve.go
+    anti_targets:
+      - _test.go
+
+  - id: sentry-vector-dims-mismatch
+    archetype: sentry_trace
+    query: |
+      Error: open sqlite index failed: index database has vector_dimensions=768, requested 1536 (re-run with --full to rebuild)
+      file: internal/store/sqlite.go OpenSQLite migrate
+    must_have_symbols:
+      - store.OpenSQLite
+    must_have_collaborators:
+      - store.SQLiteStore.migrate
+    must_have_files:
+      - internal/store/sqlite.go
+    anti_targets:
+      - _test.go
+
+  - id: slack-noisy-thread-packing
+    archetype: slack_thread
+    query: |
+      @alice: hey quick question before standup — anyone else seeing huge context bundles on monolith Ruby files?
+      @bob: yeah we noticed that yesterday during pairing, coffee machine was broken too lol
+      @alice: haha classic. anyway what I meant is: when a giant class or module symbol gets retrieved, how do we stop it from eating the whole Tier 1 budget and also avoid noisy method-to-receiver edges in the bundle?
+      @bob: oh right! check largeContainerTokenThreshold and isRedundantReceiverEdge in packer.go
+    must_have_symbols:
+      - packer.Pack
+    must_have_collaborators:
+      - packer.isRedundantReceiverEdge
+    must_have_files:
+      - internal/packer/packer.go
+    anti_targets:
+      - _test.go
+
+  - id: slack-thread-explain-format
+    archetype: slack_thread
+    query: |
+      @dev1: how do I debug why a file got dropped from a bundle or see its RRF score and vector/FTS ranks?
+      @dev2: run ctx-builder explain — the diagnostic report rendering shows hints, RRF candidates, graph hops, and budget cutoffs
+    must_have_symbols:
+      - formatter.FormatExplain
+    must_have_collaborators:
+      - app.Service.Explain
+    must_have_files:
+      - internal/formatter/formatter.go
+    anti_targets:
+      - _test.go
+
+  - id: undoc-camel-split-fts
+    archetype: undocumented_helper
+    query: "How are CamelCase identifiers split into lowercase sub-tokens and filtered against English stopwords when building an FTS5 BM25 query?"
+    must_have_symbols:
+      - store.buildFTSQuery
+    must_have_collaborators:
+      - store.splitCamel
+      - store.isFTSStopword
+    must_have_files:
+      - internal/store/sqlite.go
+    anti_targets:
+      - _test.go
+
+  - id: undoc-receiver-edge-dedup
+    archetype: undocumented_helper
+    query: "Suppress trivial method-to-receiver type_ref self-edges like Client.Poll -> Client from packed bundle edge lists while keeping them in SQLite"
+    must_have_symbols:
+      - packer.isRedundantReceiverEdge
+    must_have_collaborators:
+      - packer.Pack
+    must_have_files:
+      - internal/packer/packer.go
+    anti_targets:
+      - _test.go
+
+  - id: undoc-comment-syntax-per-lang
+    archetype: undocumented_helper
+    query: "Render Doc and Rationale comment blocks using each language's native comment prefix (#, --, /* */, //) inside packed snippets"
+    must_have_symbols:
+      - packer.writeCommentBlock
+    must_have_collaborators:
+      - packer.renderFullSnippet
+      - packer.renderSignatureSnippet
+    must_have_files:
+      - internal/packer/packer.go
+    anti_targets:
+      - _test.go
+
+  - id: test-demotion-false-trigger-latest
+    archetype: nl_ticket
+    query: "When users specify a named embedding provider for the latest repository index, how does provider precedence resolve and reuse cached embeddings?"
+    must_have_symbols:
+      - config.ResolveProvider
+      - embedder.CachedEmbedder.Embed
+    must_have_files:
+      - internal/config/privacy.go
+      - internal/embedder/cached.go
+    anti_targets:
+      - _test.go
+
+  - id: test-explicit-query
+    archetype: test_query
+    query: "Show the unit test verifying CachedEmbedder serves cache hits without calling the inner provider"
+    must_have_symbols:
+      - embedder_test.TestCachedEmbedderServesHitsWithoutCallingInnerProvider
+    must_have_files:
+      - internal/embedder/embedder_test.go
+
+  - id: cross-layer-cli-to-service
+    archetype: cross_layer
+    query: "Trace a query request from auto-indexing stale files through hybrid vector/FTS retrieval, AST graph expansion, and three-tier packing"
+    must_have_symbols:
+      - app.Service.runQueryPipeline
+    must_have_collaborators:
+      - retriever.Retriever.Search
+      - graph.Expand
+      - packer.Pack
+    must_have_files:
+      - internal/app/service.go
+      - internal/retriever/retriever.go
+    anti_targets:
+      - _test.go
+
+  - id: negative-out-of-scope
+    archetype: negative
+    query: "Configure Kubernetes HorizontalPodAutoscaler with Prometheus custom metrics adapter and Istio traffic mirroring"
+    anti_targets:
+      - _test.go
